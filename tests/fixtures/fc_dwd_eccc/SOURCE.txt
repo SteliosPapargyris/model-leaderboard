@@ -1,0 +1,27 @@
+Fixtures for tests/test_fc_dwd_eccc.py, built on 20 Dec 2026 by make_fixtures.py from real files of the
+20 Dec 2026 00 UTC runs, downloaded that day (about 08:47 to 08:52 UTC) with User-Agent model-leaderboard/0.1.
+
+DWD open data, CC BY 4.0 (Source: Deutscher Wetterdienst). Files cut to 2,000 cells of ICON grid #26
+(uuidOfHGrid a27b8de618c411e4820ab5b098c6a5c0), repacked grid_simple 24 bits:
+  https://opendata.dwd.de/weather/nwp/v1/m/icon/p/{CLAT,CLON,HSURF}/r/2026-12-20T00:00/s/PT000H00M.grib2
+  https://opendata.dwd.de/weather/nwp/v1/m/icon/p/{T_2M,TD_2M,U_10M,V_10M,PMSL}/r/2026-12-20T00:00/s/PT{006,012}H00M.grib2
+  https://opendata.dwd.de/weather/nwp/v1/m/aicon/p/{T_2M,RELHUM_2M,U_10M,V_10M,PMSL}/r/2026-12-20T00:00/s/PT{006,012}H00M.grib2
+
+ECCC MSC Datamart, ECCC End-use Licence (Data Source: Environment and Climate Change Canada). GDPS cropped to
+36-40 N, 22-26 E; GEML cropped to 43-47 N, 282-288 E; repacked grid_simple 24 bits:
+  https://dd.weather.gc.ca/20261220/WXO-DD/model_gdps/15km/00/000/20261220T00Z_MSC_GDPS_GeopotentialHeight_Sfc_LatLon0.15_PT000H.grib2
+  https://dd.weather.gc.ca/20261220/WXO-DD/model_gdps/15km/00/{006,012}/20261220T00Z_MSC_GDPS_{AirTemp_AGL-2m,DewPoint_AGL-2m,WindU_AGL-10m,WindV_AGL-10m,Pressure_MSL}_LatLon0.15_PT{006,012}H.grib2
+  https://dd.weather.gc.ca/20261220/WXO-DD/model_gdps-geml/25km/00/{006,012}/20261220T00Z_MSC_GDPS-GEML_{AirTemp_AGL-2m,WindU_AGL-10m,WindV_AGL-10m,Pressure_MSL}_LatLon0.25_PT{006,012}H.grib2
+
+listings/: directory listings saved as served on 20 Dec 2026 about 10:58 local time:
+  dwd_icon_T_2M_r.html                  https://opendata.dwd.de/weather/nwp/v1/m/icon/p/T_2M/r/
+  dwd_icon_T_2M_r_20261220T00_s.html    https://opendata.dwd.de/weather/nwp/v1/m/icon/p/T_2M/r/2026-12-20T00:00/s/
+  dwd_aicon_T_2M_r_20261220T00_s.html   https://opendata.dwd.de/weather/nwp/v1/m/aicon/p/T_2M/r/2026-12-20T00:00/s/
+  eccc_20261219_gdps15.html             https://dd.weather.gc.ca/20261219/WXO-DD/model_gdps/15km/
+  eccc_20261219_gdps15_12_240.html      https://dd.weather.gc.ca/20261219/WXO-DD/model_gdps/15km/12/240/
+  eccc_20261219_geml25.html             https://dd.weather.gc.ca/20261219/WXO-DD/model_gdps-geml/25km/
+  eccc_20261219_geml25_12_240.html      https://dd.weather.gc.ca/20261219/WXO-DD/model_gdps-geml/25km/12/240/
+
+expected.json: answers computed from the full, uncut files by routes independent of mlb.fc (see make_fixtures.py).
+The three test points are not real station records: Athens airport (37.9364 N 23.9445 E, as in tests/conftest.py)
+and two points near Ottawa (45.32 N 75.67 W) and Auckland (36.85 S 174.77 E).

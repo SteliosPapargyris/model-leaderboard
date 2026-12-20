@@ -1,0 +1,14 @@
+data/
+.venv/
+__pycache__/
+*.grib2
+*.bz2
+site/data/
+.pytest_cache/
+!tests/fixtures/*.grib2
+!tests/fixtures/**/*.grib2
+# kept private: working record, design dossier, server deployment kit
+RECORD.md
+docs/RESEARCH_AND_DESIGN.md
+server/
+.DS_Store

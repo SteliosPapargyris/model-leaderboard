@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mlb"
+version = "0.1.0"
+description = "Model leaderboard: ranks AI and NWP weather models against station observations."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.5",
+    "pandas>=3.1",
+    "pyarrow>=26",
+    "duckdb>=2.0",
+    "requests>=2.34",
+    "eccodes>=2.50",
+    "pdbufr>=0.17",
+    "scipy>=1.18",
+    "xarray>=2026.12",
+    "h5netcdf>=1.9",
+    "h5py>=3.16",
+    "fsspec>=2026.9",
+    "aiohttp>=3.14",
+    "omfiles>=1.2",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=9.2"]
+
+[project.scripts]
+mlb = "mlb.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["mlb*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "server/tests"]
+pythonpath = ["."]
+markers = [
+    "network: needs the internet; skipped unless MLB_NETWORK=1 (see tests/conftest.py)",
+]

@@ -1,0 +1,21 @@
+Fixtures for tests/test_fc_noaa_cira.py, all fetched on 20 Dec 2026 with User-Agent model-leaderboard/0.1.
+
+aigfs_20261220T00_f006_tmp2m.grib2
+  NOMADS https://nomads.ncep.noaa.gov/pub/data/nccf/com/aigfs/prod/aigfs.20261220/00/model/atmos/grib2/aigfs.t00z.sfc.f006.grib2
+  bytes 1892997-2405323 (the TMP:2 m above ground record of the .idx below), 512,327 bytes.
+  NOAA/NWS data, public domain. At the cell 38.0 N 24.0 E (index 299616) it decodes to 284.5 K.
+
+aigfs_20261220T00_sfc_f006.idx
+  The .idx beside that file, unchanged.
+
+gfs_20261220T00_f000_hgt_sfc.grib2
+  https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261220/00/atmos/gfs.t00z.pgrb2.0p25.f000
+  record 562 HGT:surface:anl, bytes 402092278-402584720, 492,443 bytes. NOAA/NWS data, public domain.
+  At the cell 38.0 N 24.0 E it decodes to 118.299375 m.
+
+aigfs_run_listing_20261220_00_excerpt.html
+  The first 12 lines, the sfc f234 and f240 lines and the last 4 lines of the NOMADS listing of
+  .../aigfs/prod/aigfs.20261220/00/model/atmos/grib2/ (the full listing has 261 entries).
+
+aigfs_prod_listing_20261220.html
+  The NOMADS listing of .../aigfs/prod/, with its inline timing <script> removed.

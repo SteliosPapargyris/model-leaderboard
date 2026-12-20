@@ -1,0 +1,9 @@
+36 test stations for the ECMWF and GFS fetcher tests.
+
+Source: the AWC METAR cache, https://aviationweather.gov/data/cache/metars.cache.csv.gz, downloaded
+20 Dec 2026 (about 08:55 UTC), columns station_id, latitude, longitude, elevation_m, first row per station.
+Exception: Athens airport (LGAV) uses 37.9364 N 23.9445 E, the point of the Open-Meteo check in
+RECORD.md and the task brief (the AWC cache gives 37.9360 N 23.9450 E).
+
+Chosen to cover Greece, Europe, the Americas, Africa, Asia, Oceania, the Arctic (ENSB, 78 N), high
+ground (SLLP 4061 m, FAOR 1684 m, KDEN 1656 m) and the date line (NZAA 174.8 E, NSTU 170.7 W).

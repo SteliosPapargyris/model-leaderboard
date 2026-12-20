@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Methodology - Weather model leaderboard</title>
+<meta name="description" content="How the weather model leaderboard scores forecasts against station observations: truth sources, matching, height correction, quality control, windows, intervals, ties and data credits.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>How the scores are made</h1>
+  <p class="lede">Method version 1. <a href="index.html">Back to the leaderboard</a></p>
+</header>
+
+<main class="doc">
+  <p>Every model is scored the same way on the same cases: nearest native grid point, WMO lead times, one shared quality control, one common sample of cases, 30-day windows with bootstrap intervals. RMSE is never shown alone.</p>
+  <p>The method is based on WMO-No. 485, Appendix 2.2.33.</p>
+
+  <nav aria-label="Contents">
+    <ul class="toc">
+      <li><a href="#truth">Truth sources</a></li>
+      <li><a href="#matching">Matching</a></li>
+      <li><a href="#height">Height correction</a></li>
+      <li><a href="#qc">Quality control</a></li>
+      <li><a href="#homogenisation">Common sample</a></li>
+      <li><a href="#windows">Leads, runs and windows</a></li>
+      <li><a href="#intervals">Intervals</a></li>
+      <li><a href="#ties">Ranking and ties</a></li>
+      <li><a href="#rmse-caveat">The RMSE caveat</a></li>
+      <li><a href="#labels">Model labels</a></li>
+      <li><a href="#breaks">Break log</a></li>
+      <li><a href="#tests">Known-answer tests</a></li>
+      <li><a href="#credits">Data credits</a></li>
+      <li><a href="#changelog">Changelog</a></li>
+    </ul>
+  </nav>
+
+  <h2 id="truth">Truth sources</h2>
+  <ol>
+    <li><strong>SYNOP reports in BUFR from Deutscher Wetterdienst open data.</strong> The main truth for 2 m temperature, 2 m dewpoint, 10 m wind and mean sea level pressure.</li>
+    <li><strong>METAR reports from the NOAA Aviation Weather Center cache.</strong> Used only at sites with no SYNOP. Outside North America METAR temperature and dewpoint come in whole degrees, which alone adds a spread of about 0.29 K (1/&#8730;12), so these reports carry a flag.</li>
+    <li><strong>The Iowa Environmental Mesonet METAR archive.</strong> Used only to fill in the days before the page went live.</li>
+  </ol>
+  <p>The station list, with each station's position, height and type (automatic, manned, hybrid or unknown), is the "Station list" file linked at the foot of the leaderboard page.</p>
+
+  <h2 id="matching">Matching</h2>
+  <ul>
+    <li><strong>Nearest native grid point</strong> of each model, as WMO prescribes. It works the same way on regular, Gaussian and triangular grids, so no model is interpolated differently from another.</li>
+    <li><strong>One report per case:</strong> the report nearest the valid time, within 30 minutes either side. SYNOP comes before METAR; duplicate reports are merged.</li>
+    <li><strong>Wind speed</strong> is computed from each model's 10 m u and v components.</li>
+    <li><strong>Dewpoint for AICON</strong> is computed from its own 2 m temperature and relative humidity (Magnus form, WMO-No. 8 coefficients). A model joins a board only with its own field, or with dewpoint from its own temperature and humidity.</li>
+  </ul>
+
+  <h2 id="height">Height correction</h2>
+  <p>A model's grid cell has its own height, which is not the station's. Before scoring, temperature and dewpoint forecasts are moved to the station's height with the WMO lapse rates:</p>
+  <table>
+    <thead><tr><th scope="col">Parameter</th><th scope="col">Correction added to the forecast</th></tr></thead>
+    <tbody>
+      <tr><td>2 m temperature</td><td>0.0065 K/m &#215; (cell height &#8722; station height)</td></tr>
+      <tr><td>2 m dewpoint</td><td>0.0012 K/m &#215; (cell height &#8722; station height)</td></tr>
+      <tr><td>10 m wind, pressure</td><td>none</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><strong>Example:</strong> a station 300 m below its model cell gets the forecast raised by 300 &#215; 0.0065 = 1.95 K for temperature and 300 &#215; 0.0012 = 0.36 K for dewpoint.</li>
+    <li><strong>500 m rule:</strong> a station leaves the temperature and dewpoint boards if any model's cell differs from it by 500 m or more.</li>
+    <li><strong>Models without their own surface height</strong> (AIGFS, GEML, CIRA GraphCast GFS start) use the AIFS orography, and only where their cell centres match AIFS's. AICON uses ICON's, on the same grid.</li>
+    <li><strong>Raw values are always stored;</strong> the correction is applied at scoring time, so it can be changed and every score rebuilt.</li>
+  </ul>
+
+  <h2 id="qc">Quality control</h2>
+  <p>The same chain for every model. Each board lists how many cases each step rejected in its window.</p>
+  <ol>
+    <li><strong>Range:</strong> limits from world records; station pressure 300 to 1100 hPa; wind speed not below 0.</li>
+    <li><strong>Supersaturation:</strong> if dewpoint is above temperature, both are dropped.</li>
+    <li><strong>Spike and persistence:</strong> 3-hour jumps, and the same value for 24 hours (calm wind excepted).</li>
+    <li><strong>Gross departure</strong> from the median of all models, never from one competitor: 25 K for temperature, 20 g/kg as specific humidity for dewpoint, 15 m/s for wind.</li>
+    <li><strong>Rolling blacklist</strong> of stations rejected for every model.</li>
+    <li><strong>Availability:</strong> a station needs 90 % of its reports in the window.</li>
+    <li><strong>Height:</strong> the 500 m rule above, and cases where the station or cell height is unknown on the temperature and dewpoint boards.</li>
+  </ol>
+
+  <h2 id="homogenisation">Common sample</h2>
+  <ul>
+    <li><strong>A case counts only if every ranked model on the board has it:</strong> the same station, run, valid time and lead. This is what WMO calls the smallest common denominator. Each board prints its number of cases.</li>
+    <li><strong>Below the line:</strong> a model with under 90 % of the expected runs in the window is listed but not ranked, so one missing feed does not shrink every board.</li>
+    <li><strong>New models</strong> join the ranking once they have a full window.</li>
+  </ul>
+
+  <h2 id="windows">Leads, runs and windows</h2>
+  <ul>
+    <li><strong>Runs:</strong> 00 and 12 UTC, on separate boards.</li>
+    <li><strong>Leads:</strong> +6 to +240 h every 6 h, 40 leads. Step 0 is never scored. Valid times fall at 00, 06, 12 and 18 UTC.</li>
+    <li><strong>Models drop out where they stop:</strong> ICON and AICON end at +180 h for 00 and 12 UTC runs.</li>
+    <li><strong>30 days, ranked.</strong> 7 days is shown as "recent form" and never ranked. A single day is never ranked.</li>
+    <li><strong>Provisional for 5 days:</strong> late reports can still change a run's score; after 5 days it is final.</li>
+  </ul>
+  <p>Why 30 days: errors on consecutive days are correlated, so n days hold fewer independent cases. With the correlation factor k, the effective sample is n/k&#178;:</p>
+  <table>
+    <thead><tr><th scope="col">Window</th><th scope="col" class="num">Runs</th><th scope="col" class="num">k = 1.07</th><th scope="col" class="num">k = 2</th></tr></thead>
+    <tbody>
+      <tr><td>7 days</td><td class="num">7</td><td class="num">6.1</td><td class="num">1.8</td></tr>
+      <tr><td>30 days</td><td class="num">30</td><td class="num">26.2</td><td class="num">7.5</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="intervals">Intervals</h2>
+  <ul>
+    <li><strong>Reference model:</strong> IFS 0.25. The board column "vs IFS 0.25" is the difference in the ranked score, in %: negative means a lower error than IFS 0.25.</li>
+    <li><strong>How:</strong> daily paired differences against the reference, resampled with a moving-block bootstrap of 3-day blocks, 1,000 resamples, giving a 95 % interval.</li>
+    <li><strong>Squared errors are averaged first,</strong> then the root is taken, as WMO prescribes.</li>
+    <li><strong>Many boards at once:</strong> the intervals are for one board. A claim across many boards needs a wider interval (for 12 tests, 99.6 % each).</li>
+  </ul>
+
+  <h2 id="ties">Ranking and ties</h2>
+  <ul>
+    <li><strong>Rank by RMSE</strong> over the window at the selected lead. The metric menu changes the score shown, not the rank.</li>
+    <li><strong>Ties:</strong> a model shares the rank above it, shown as "1=", when the 95 % interval of their paired difference includes zero.</li>
+    <li><strong>No composite score</strong> across parameters or leads: such totals move a lot with which items are counted.</li>
+  </ul>
+
+  <h2 id="rmse-caveat">The RMSE caveat</h2>
+  <p><strong>RMSE rewards a blurred forecast,</strong> so it is never shown without bias and activity.</p>
+  <p>The mean squared error splits into (mean of forecast &#8722; mean of observed)&#178; + sd(f)&#178; + sd(o)&#178; &#8722; 2 r sd(f) sd(o), with r the correlation. It is smallest when sd(f) = r sd(o): a damped forecast. A forecast as variable as the weather, sd(f) = sd(o), has an RMSE &#8730;(2 / (1 + r)) times larger:</p>
+  <table>
+    <thead><tr><th scope="col" class="num">Correlation r</th><th scope="col" class="num">RMSE realistic / damped</th><th scope="col" class="num">RMSE cut by damping</th></tr></thead>
+    <tbody>
+      <tr><td class="num">0.9</td><td class="num">1.026</td><td class="num">2.5 %</td></tr>
+      <tr><td class="num">0.7</td><td class="num">1.085</td><td class="num">7.8 %</td></tr>
+      <tr><td class="num">0.5</td><td class="num">1.155</td><td class="num">13.4 %</td></tr>
+      <tr><td class="num">0.3</td><td class="num">1.240</td><td class="num">19.4 %</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><strong>MAE does not escape it:</strong> for errors that are normal with zero mean, MAE = &#8730;(2/&#960;) &#215; RMSE, about 0.80 &#215; RMSE, so damping lowers both.</li>
+    <li><strong>Activity ratio:</strong> for each station, the spread over time of the forecast divided by the spread of the observations, at that lead; the board shows the median over stations. Below 1 means a smoother forecast than the weather. A leader at day 5 to 10 whose activity is clearly below the others' deserves a second look.</li>
+    <li><strong>Large-error share:</strong> the share of cases with an error above 5 K (temperature), 4 m/s (wind) or 5 hPa (pressure).</li>
+  </ul>
+
+  <h2 id="labels">Model labels</h2>
+  <p>"Starts from" is the analysis a run starts from. Where the sources read so far do not name it, the page says "unconfirmed". Models that start from the same analysis are not independent at short range.</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th scope="col">Model</th><th scope="col">Kind</th><th scope="col">From</th><th scope="col">Starts from</th><th scope="col" class="num">Output step</th><th scope="col" class="num">Last lead, 00 and 12 UTC</th><th scope="col">Boards</th></tr></thead>
+    <tbody>
+      <tr><td>IFS 0.25</td><td>NWP</td><td>ECMWF</td><td>own</td><td class="num">6 h used</td><td class="num">360 h</td><td>T, Td, wind, pressure</td></tr>
+      <tr><td>AIFS Single</td><td>AI</td><td>ECMWF</td><td>IFS</td><td class="num">6 h</td><td class="num">360 h</td><td>T, Td, wind, pressure</td></tr>
+      <tr><td>GFS 0.25</td><td>NWP</td><td>NOAA NCEP</td><td>own</td><td class="num">6 h used</td><td class="num">384 h</td><td>T, Td, wind, pressure</td></tr>
+      <tr><td>AIGFS</td><td>AI</td><td>NOAA NCEP</td><td>GFS, unconfirmed</td><td class="num">6 h</td><td class="num">384 h</td><td>T, wind, pressure</td></tr>
+      <tr><td>ICON</td><td>NWP</td><td>DWD</td><td>own</td><td class="num">6 h used</td><td class="num">180 h</td><td>T, Td, wind, pressure</td></tr>
+      <tr><td>AICON</td><td>AI</td><td>DWD</td><td>ICON, unconfirmed</td><td class="num">6 h used</td><td class="num">180 h</td><td>T, Td from humidity, wind, pressure</td></tr>
+      <tr><td>GEM GDPS</td><td>NWP</td><td>ECCC</td><td>own</td><td class="num">6 h used</td><td class="num">240 h</td><td>T, Td, wind, pressure</td></tr>
+      <tr><td>GEML</td><td>AI</td><td>ECCC</td><td>GDPS, unconfirmed</td><td class="num">6 h</td><td class="num">240 h</td><td>T, wind, pressure</td></tr>
+      <tr><td>CIRA GraphCast GFS start</td><td>AI</td><td>CIRA and NOAA-GSL</td><td>GFS</td><td class="num">6 h</td><td class="num">240 h</td><td>T, wind, pressure</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="small">Only leads up to +240 h are scored. "6 h used": the model publishes finer steps; the boards use every 6th hour.</p>
+
+  <h2 id="breaks">Break log</h2>
+  <p>Model changes that can shift scores. A board marks "new version" on a model when one of its breaks falls inside the window.</p>
+  <table>
+    <thead><tr><th scope="col">Date</th><th scope="col">Change</th></tr></thead>
+    <tbody>
+      <tr><td>25 Feb 2025</td><td>AIFS Single operational</td></tr>
+      <tr><td>1 Jul 2025</td><td>AIFS ENS operational</td></tr>
+      <tr><td>17 Dec 2025</td><td>AIGFS, AIGEFS, HGEFS v1.0</td></tr>
+      <tr><td>2 Mar 2026</td><td>AICON operational</td></tr>
+      <tr><td>12 May 2026</td><td>IFS 50r1 and AIFS v2, from 06 UTC</td></tr>
+      <tr><td>27 Jul 2026</td><td>AIGFS v1.1, from 12 UTC</td></tr>
+      <tr><td>6 Oct 2026</td><td>ICON-EU on grid #62</td></tr>
+      <tr><td>20 Oct 2026</td><td>ECMWF 0.1&#176; open data</td></tr>
+      <tr><td>30 Nov 2026</td><td>DWD old paths off</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="tests">Known-answer tests</h2>
+  <p>Planned before the page goes live; no results yet. They will be listed here as they are run.</p>
+  <ol>
+    <li>Reproduce Operational WeatherBench's station MAE for IFS and GFS on its own stations and days, with its matching.</li>
+    <li>IFS 2 m temperature bias and error spread against European SYNOP at +60 and +72 h, against ECMWF Technical Memorandum 938.</li>
+    <li>Raw GRIB values at a few stations against a second extraction.</li>
+    <li>A daily cross-check of observations between two sources.</li>
+    <li>Plots of a seeded random sample of matched cases, the extremes and the rejected cases, looked at by eye.</li>
+  </ol>
+
+  <h2 id="credits">Data credits</h2>
+  <h3>Forecasts</h3>
+  <ul>
+    <li><strong>ECMWF (IFS 0.25, AIFS Single):</strong> This service is based on data and products of the European Centre for Medium-Range Weather Forecasts (ECMWF). We changed the data: station values and scores are derived from them. Licence CC BY 4.0 and ECMWF's terms of use.</li>
+    <li><strong>NOAA (GFS 0.25, AIGFS):</strong> NOAA/NWS data, public domain. NOAA does not endorse this site; the station values and scores are modified data, not original or official NOAA products.</li>
+    <li><strong>DWD (ICON, AICON):</strong> Source: Deutscher Wetterdienst (DWD), CC BY 4.0; station values and scores derived from the data.</li>
+    <li><strong>ECCC (GEM GDPS, GEML):</strong> Data Source: Environment and Climate Change Canada. ECCC does not endorse this site.</li>
+    <li><strong>CIRA GraphCast GFS start:</strong> GraphCast runs by CIRA and NOAA-GSL from the NOAA Open Data Dissemination archive (noaa-oar-mlwp-data). Cite: Radford et al. 2025, Bulletin of the American Meteorological Society.</li>
+  </ul>
+  <h3>Observations</h3>
+  <ul>
+    <li><strong>SYNOP:</strong> Deutscher Wetterdienst open data, international SYNOP in BUFR, CC BY 4.0.</li>
+    <li><strong>METAR:</strong> NOAA Aviation Weather Center, public domain. NOAA does not endorse this site; values shown are modified data, not official.</li>
+    <li><strong>METAR archive:</strong> Iowa Environmental Mesonet, Iowa State University.</li>
+  </ul>
+  <h3>The scores</h3>
+  <p>The score tables on this site are published under CC BY 4.0.</p>
+
+  <h2 id="changelog">Changelog</h2>
+  <table>
+    <thead><tr><th scope="col">Method version</th><th scope="col">Change</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>First version: the method described on this page. Not yet live.</td></tr>
+    </tbody>
+  </table>
+</main>
+
+<footer class="foot">
+  <nav aria-label="More"><a href="index.html">Leaderboard</a> &#183; <a href="#credits">Data credits</a></nav>
+</footer>
+</body>
+</html>

@@ -1,0 +1,33 @@
+Fixtures for tests/test_fc_ecmwf_gfs.py. Every file was downloaded on 20 Dec 2026 with the User-Agent
+"model-leaderboard/0.1" and is kept byte for byte, except where a line below says otherwise.
+
+ECMWF open data (CC BY 4.0; "This service is based on data and products of the European Centre for
+Medium-Range Weather Forecasts (ECMWF)"), run 2026-12-19 00 UTC:
+
+- s3_list_ifs025_20261219T00.xml, s3_list_aifs_single_20261219T00.xml: S3 ListObjectsV2 answers from
+  https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/?list-type=2&prefix=20261219/00z/{ifs|aifs-single}/0p25/oper/&delimiter=/
+- ifs025_20261219T00_0h.index, ifs025_20261219T00_6h.index, aifs_single_20261219T00_0h.index,
+  aifs_single_20261219T00_6h.index: the JSON .index files of those steps (S3 mirror or data.ecmwf.int;
+  the two serve the same bytes, see below).
+- portal_list_ifs025_20261219T00.html.lines: only the lines containing "oper-fc" of the 430 KB page
+  https://data.ecmwf.int/forecasts/20261219/00z/ifs/0p25/oper/ (grep 'oper-fc'), to keep the size down.
+- ifs025_20261219T00_6h_2t.grib2: bytes 24181836-24498101 (316,266 bytes, the 2t record of the 6h
+  index) of https://data.ecmwf.int/forecasts/20261219/00z/ifs/0p25/oper/20261219000000-6h-oper-fc.grib2.
+  Its sha256 equals the one recorded when the fetcher read the same record during the live run.
+
+NOAA GFS 0.25 (NOAA/NWS open data, public domain), run 2026-12-19 00 UTC, bucket noaa-gfs-bdp-pds:
+
+- s3_list_gfs025_20261219T00.xml: https://noaa-gfs-bdp-pds.s3.amazonaws.com/?list-type=2&prefix=gfs.20261219/00/atmos/gfs.t00z.pgrb2.0p25.f&delimiter=/
+- gfs025_20261219T00_f000.idx, gfs025_20261219T00_f006.idx: the wgrib2 inventories of f000 and f006.
+- gfs025_20261219T00_f000_hgt_sfc.grib2: bytes 401131543-401623985 (492,443 bytes, HGT:surface, record
+  562 of f000.idx) of https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261219/00/atmos/gfs.t00z.pgrb2.0p25.f000
+
+Known answers used in the tests (all from the live run of 20 Dec 2026, see the task report):
+
+- IFS 2t +6 h at the cells of Athens airport (38.0 N 24.0 E), Denver (39.75 N 104.75 W) and Sydney
+  (34.0 S 151.25 E): 7.206, 4.956 and 20.206 degC; Open-Meteo's Single Runs API (ecmwf_ifs025,
+  elevation=nan, cell_selection=nearest) gave 7.2, 5.0 and 20.2 for the same run, step and cells.
+- GFS HGT:surface at the same three cells: 118.3, 1674.9 and 8.1 m; Open-Meteo (ncep_gfs025) gave cell
+  elevations 118, 1675 and 0 m (the last is Open-Meteo's own sea-cell value, not checked further).
+
+stations_36.csv: see stations_36.csv.source.txt.

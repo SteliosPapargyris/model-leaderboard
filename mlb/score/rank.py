@@ -1,0 +1,196 @@
+"""Ranks, skill and ties for one board (dossier 6.5, 6.7, 6.8).
+
+- Below the line: a model with under config.MODEL_RUN_AVAILABILITY of the expected (lead, run date)
+  cells of the window, over the leads it publishes, is listed unranked and left out of the common
+  sample (6.5, proposal).
+- Common sample at a lead: the run dates where every ranked model present at that lead has a row.
+  Because DAILY_SUMS are homogenised inside each run, the cases on those dates are the same for every
+  ranked model.
+- Rank by the window score (config.RANK_METRIC) at each lead. A model shares the rank above it ("1=")
+  when the bootstrap interval of their paired difference includes zero (config.TIE_RULE, 6.8);
+  standard competition numbering otherwise ("1", "1=", "3").
+- Skill against config.REFERENCE_MODEL: SS = 100 x (1 - score / score_ref) on the dates both have,
+  with a moving-block bootstrap interval (6.7).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Iterable, Mapping, Sequence
+
+import numpy as np
+import pandas as pd
+
+from mlb import config
+from mlb.score import bootstrap, metrics
+
+SUMS = ("n", "sum_e", "sum_e2", "sum_abs_e", "n_large_err")
+
+#: Which model a model is tested against for a tie. "above" (default) is the rule as written in the
+#: dossier 6.8 and config.TIE_RULE: the model ranked directly above; ties can then chain down a long
+#: run of close models. "leader" tests against the first model of the current tie group, so a model
+#: shares a rank only with models it cannot be told apart from the group's best (proposal, open
+#: decision for Stelios; see the scoring report).
+TIE_COMPARE = "above"
+
+
+@dataclass
+class ModelLead:
+    """One model at one lead of one board."""
+
+    runs: int = 0
+    rank: str | None = None
+    rmse: float | None = None
+    mae: float | None = None
+    bias: float | None = None
+    large_err_share: float | None = None
+    skill_pct: float | None = None
+    skill_lo: float | None = None
+    skill_hi: float | None = None
+    n: int = 0
+    dates: list[date] = field(default_factory=list)
+
+
+@dataclass
+class LeadResult:
+    cases: int
+    common_dates: list[date]
+    models: dict[str, ModelLead]
+
+
+def eligible_models(rows: pd.DataFrame, dates_by_lead: Mapping[int, Sequence[date]], models: Iterable[str],
+                    run_hour: int, *, threshold: float = config.MODEL_RUN_AVAILABILITY) -> set[str]:
+    """Models with at least ``threshold`` of their expected (lead, date) cells present in the window.
+
+    ``rows``: DAILY_SUMS rows of one board (any region; presence is the same in every region).
+    Expected cells: every window date at every lead the model publishes for ``run_hour``.
+    """
+    have = set(zip(rows["model"], rows["lead_h"].astype(int), rows["date"])) if len(rows) else set()
+    out = set()
+    for m in models:
+        leads = [lead for lead in config.MODELS[m].leads_for(run_hour) if lead in dates_by_lead]
+        expected = sum(len(dates_by_lead[lead]) for lead in leads)
+        got = sum(1 for lead in leads for d in dates_by_lead[lead] if (m, lead, d) in have)
+        if expected and got / expected >= threshold:
+            out.add(m)
+    return out
+
+
+def competition_ranks(order: Sequence[str], tie_with_above: Sequence[bool]) -> list[str]:
+    """Rank labels for models sorted best first. ``tie_with_above[i]``: model i shares the rank of
+    model i-1 (ignored for i = 0). Example: ties (F, T, F) -> "1", "1=", "3"."""
+    labels: list[str] = []
+    current = 0
+    for i, _ in enumerate(order):
+        if i > 0 and tie_with_above[i]:
+            labels.append(f"{current}=")
+        else:
+            current = i + 1
+            labels.append(str(current))
+    return labels
+
+
+class _Daily:
+    """One model's daily sums at one lead as numpy arrays keyed by run date (fast lookups)."""
+
+    def __init__(self, dates: Sequence[date], cols: Mapping[str, np.ndarray]) -> None:
+        order = sorted(range(len(dates)), key=lambda i: dates[i])
+        self.dates: list[date] = [dates[i] for i in order]
+        self.pos = {d: i for i, d in enumerate(self.dates)}
+        self.cols = {c: np.asarray(v, dtype="float64")[order] for c, v in cols.items()}
+        nl = self.cols["n_large_err"]
+        self.has_large = bool(np.isfinite(nl).any())
+        self.cols["n_large_err"] = np.nan_to_num(nl, nan=0.0)
+
+    def take(self, dates: Sequence[date]) -> np.ndarray:
+        return np.fromiter((self.pos[d] for d in dates if d in self.pos), dtype=np.int64)
+
+    def sums(self, dates: Sequence[date]) -> dict[str, float]:
+        i = self.take(dates)
+        out = {c: float(v[i].sum()) for c, v in self.cols.items()}
+        if not self.has_large:
+            out["n_large_err"] = None  # type: ignore[assignment]
+        return out
+
+    def daily(self, dates: Sequence[date], column: str) -> np.ndarray:
+        """Values on ``dates`` in that order; 0 where the model has no row."""
+        v = self.cols[column]
+        return np.array([v[self.pos[d]] if d in self.pos else 0.0 for d in dates], dtype="float64")
+
+
+def _dailies(rows: pd.DataFrame) -> dict[str, _Daily]:
+    """Split DAILY_SUMS rows of one lead into per-model _Daily objects (one row per date)."""
+    if not len(rows):
+        return {}
+    model = rows["model"].to_numpy(dtype=object)
+    dates = rows["date"].to_numpy(dtype=object)
+    cols = {c: rows[c].to_numpy(dtype="float64", na_value=np.nan) for c in SUMS}
+    out = {}
+    for m in dict.fromkeys(model):
+        i = np.flatnonzero(model == m)
+        out[m] = _Daily([dates[k] for k in i], {c: v[i] for c, v in cols.items()})
+    return out
+
+
+def score_lead(rows: pd.DataFrame, dates: Sequence[date], *, models: Sequence[str], eligible: set[str],
+               reference: str = config.REFERENCE_MODEL, ranked_window: bool = True,
+               metric: str = config.RANK_METRIC, has_large: bool = True,
+               key: Sequence[object] = (), tie_compare: str | None = None) -> LeadResult:
+    """Scores of one lead of one board.
+
+    ``rows``: DAILY_SUMS rows of one (param, region, run_hour, lead_h); ``dates`` the lead's window.
+    ``models``: the board's models in registry order. Unranked models are scored on their own dates;
+    ranked ones on the common sample.
+    """
+    window = set(dates)
+    r = rows.loc[rows["date"].isin(window)] if len(rows) else rows
+    frames = _dailies(r)
+    present = [m for m in models if m in frames]
+    ranked = [m for m in present if m in eligible]
+    common: list[date] = sorted(set.intersection(*(set(frames[m].dates) for m in ranked))) if ranked else []
+    cases = int(frames[ranked[0]].sums(common)["n"]) if ranked and common else 0
+    num_col = metrics.numerator_column(metric)
+    out: dict[str, ModelLead] = {m: ModelLead() for m in models}
+    for m in present:
+        own = list(frames[m].dates)
+        use = common if m in ranked else own
+        s = frames[m].sums(use)
+        res = out[m]
+        res.runs, res.n, res.dates = len(own), int(s["n"]), list(use)
+        summary = metrics.summarise(s, has_large=has_large)
+        res.rmse, res.mae, res.bias, res.large_err_share = (
+            summary["rmse"], summary["mae"], summary["bias"], summary["large_err_share"])
+        if m == reference or reference not in frames:
+            continue
+        paired = sorted(set(use) & set(frames[reference].dates))
+        if not paired:
+            continue
+        sm, sr = frames[m].sums(paired), frames[reference].sums(paired)
+        res.skill_pct = metrics.skill_pct(metrics.score(metric, sm), metrics.score(metric, sr))
+        iv = bootstrap.paired_intervals(
+            (frames[m].daily(paired, num_col), frames[reference].daily(paired, num_col)),
+            frames[m].daily(paired, "n"), metric, key=(*key, "skill", m))
+        res.skill_lo, res.skill_hi = iv["skill"]
+    if ranked_window and ranked and common:
+        window_score = {m: metrics.score(metric, frames[m].sums(common)) for m in ranked}
+        scored = [m for m in ranked if window_score[m] is not None]
+        order = sorted(scored, key=lambda m: (window_score[m], models.index(m)))
+        compare = tie_compare or TIE_COMPARE
+        if compare not in ("above", "leader"):
+            raise ValueError(f"unknown tie_compare {compare!r}")
+        ties = [False]
+        n_daily = frames[order[0]].daily(common, "n") if order else None
+        leader = order[0] if order else None
+        for above, m in zip(order, order[1:]):
+            other = above if compare == "above" else leader
+            iv = bootstrap.paired_intervals(
+                (frames[m].daily(common, num_col), frames[other].daily(common, num_col)),
+                n_daily, metric, key=(*key, "tie", m, other))
+            tie = bootstrap.includes_zero(*iv["diff"])
+            ties.append(tie)
+            if not tie:
+                leader = m
+        for m, label in zip(order, competition_ranks(order, ties)):
+            out[m].rank = label
+    return LeadResult(cases=cases, common_dates=common, models=out)

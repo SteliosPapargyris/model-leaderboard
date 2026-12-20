@@ -1,0 +1,6 @@
+One GRIB2 message: AIFS Single, run 2026-12-17 00 UTC, step 6 h, parameter 2t (2 m temperature, K).
+Downloaded 18 Dec 2026 as bytes 58550915-58810367 (259,453 bytes) of
+https://data.ecmwf.int/forecasts/20261217/00z/aifs-single/0p25/oper/20261217000000-6h-oper-fc.grib2
+(offset and length from the .index file beside it).
+This service is based on data and products of the European Centre for Medium-Range Weather Forecasts
+(ECMWF). Licence: CC BY 4.0. The file is unchanged.

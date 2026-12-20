@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weather model leaderboard</title>
+<meta name="description" content="AI and conventional weather models ranked against station observations, per parameter and lead time.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#board-sec">Skip to the board</a>
+<header class="top">
+  <h1>Weather model leaderboard</h1>
+  <p class="lede">AI and conventional weather models, scored the same way against station observations. <a href="methodology.html">How the scores are made</a></p>
+</header>
+
+<main>
+  <section class="controls" aria-label="Choose a board">
+    <div class="row">
+      <label class="field">Parameter
+        <select id="param"></select>
+      </label>
+      <div class="field">
+        <span class="lab" id="region-lab">Region</span>
+        <div id="regions" class="seg" role="group" aria-labelledby="region-lab"></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <span class="lab" id="run-lab">Run</span>
+        <div id="run" class="seg" role="group" aria-labelledby="run-lab"></div>
+      </div>
+      <div class="field">
+        <span class="lab" id="lead-lab">Lead</span>
+        <div class="lead" role="group" aria-labelledby="lead-lab">
+          <button type="button" id="lead-prev" class="step">&#8249;</button>
+          <output id="lead-out" aria-live="polite"></output>
+          <button type="button" id="lead-next" class="step">&#8250;</button>
+        </div>
+      </div>
+      <div class="field">
+        <span class="lab" id="chips-lab">Jump to</span>
+        <div id="chips" class="seg chips" role="group" aria-labelledby="chips-lab"></div>
+      </div>
+    </div>
+    <div class="row">
+      <label class="field">Window
+        <select id="window"></select>
+      </label>
+      <label class="field">Metric
+        <select id="metric"></select>
+      </label>
+    </div>
+    <p id="status" class="status" role="status">Loading&#8230;</p>
+  </section>
+
+  <section id="board-sec" aria-label="Board">
+    <p id="board-msg" class="msg" role="alert"></p>
+    <p id="demo" class="demo" hidden></p>
+    <div id="board-wrap">
+      <h2 id="board-cap" class="board-title"></h2>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Board table, scrolls sideways on small screens">
+        <table id="board" aria-labelledby="board-cap">
+          <thead id="board-head"></thead>
+          <tbody id="board-ranked"></tbody>
+          <tbody id="board-below" class="below"></tbody>
+        </table>
+      </div>
+      <p id="absent" class="small"></p>
+      <p id="cases" class="small"></p>
+      <p id="qc" class="small"></p>
+      <ul id="notes" class="notes"></ul>
+    </div>
+  </section>
+
+  <section aria-label="Score against lead, one panel per model">
+    <p id="sm-cap" class="caption"></p>
+    <div id="panels" class="panels"></div>
+  </section>
+</main>
+
+<div id="tip" class="tip" hidden></div>
+
+<footer class="foot">
+  <nav aria-label="More">
+    <a href="methodology.html">Methodology</a> &#183;
+    <a id="stations-link" href="methodology.html#truth">Station list</a> &#183;
+    <a href="methodology.html#changelog">Changelog</a> &#183;
+    <a href="methodology.html#credits">Data credits</a>
+  </nav>
+  <p class="small">Forecast data: ECMWF, NOAA, Deutscher Wetterdienst, Environment and Climate Change Canada, and CIRA. Observations: Deutscher Wetterdienst, NOAA Aviation Weather Center, Iowa Environmental Mesonet. Full credit lines are on the methodology page.</p>
+</footer>
+<noscript><p class="msg">This page needs JavaScript to draw the board. The <a href="methodology.html">methodology page</a> works without it.</p></noscript>
+<script src="app.js" defer></script>
+</body>
+</html>

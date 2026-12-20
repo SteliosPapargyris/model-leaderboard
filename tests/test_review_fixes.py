@@ -1,0 +1,280 @@
+"""Tests for the fixes from the numbers review and the code review (20 Dec 2026).
+
+Each test names the finding it covers. Known answers are worked out by hand in the comments.
+"""
+
+from __future__ import annotations
+
+import time
+from datetime import date, datetime, timedelta, timezone
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mlb import config, io, schema
+from mlb.export import json_export
+from mlb.fc import aigfs
+from mlb.obs import synop_dwd as s
+from mlb.obs import stations as st
+from mlb.score import aggregate, qc
+from tests.conftest import utc
+from tests.test_fc_noaa_cira import FakeSession
+from tests.test_score_known import A, B, DAY1, LEAD, fc_frame, obs_frame, pairs_of
+
+QCF = schema.QC_FLAGS
+VT = DAY1 + timedelta(hours=LEAD)
+
+
+# --------------------------------------------------------------------------------------------------
+# review C1: a run is skipped only on its own scored stamp
+# --------------------------------------------------------------------------------------------------
+
+
+def _pairs(run: datetime, leads: list[int]) -> pd.DataFrame:
+    rows = []
+    for m in ("ifs025", "gfs025"):
+        for lead in leads:
+            rows.append(dict(model=m, run_init=run, run_hour=run.hour, lead_h=lead,
+                             valid_time=run + timedelta(hours=lead), station_id="S:10001", variable="t2m",
+                             fc_raw=10.0, fc_corr=10.0, obs=9.0, obs_time=run + timedelta(hours=lead),
+                             dz_m=0.0, qc_flag=0, is_europe=True, is_greece=False))
+    return pd.DataFrame(rows)
+
+
+def test_12z_run_rescored_after_00z_run_of_same_date(tmp_path):
+    r00 = utc(2026, 12, 18, 0)
+    r12 = r00 + timedelta(hours=12)
+    io.write_pairs(_pairs(r00, [6]), tmp_path)
+    io.write_pairs(_pairs(r12, [6]), tmp_path)
+    assert aggregate.score_runs([r00, r12], data_dir=tmp_path) == 12   # 2 runs x 2 models x 3 regions
+    time.sleep(0.02)
+    io.write_pairs(_pairs(r00, [12]), tmp_path)   # match adds lead 12 to both runs
+    io.write_pairs(_pairs(r12, [12]), tmp_path)
+    assert aggregate.score_runs([r00, r12], data_dir=tmp_path) == 24   # both runs, leads 6 and 12
+    sums = io.read_daily_sums(r00.date(), r00.date(), tmp_path)
+    g = sums.loc[sums["region"] == "global"]
+    assert sorted(g.loc[g["run_hour"] == 12, "lead_h"].unique()) == [6, 12]   # was [6] before the fix
+    assert aggregate.score_runs([r00, r12], data_dir=tmp_path) == 0    # nothing changed: both skipped
+    assert aggregate.run_is_scored(r12, tmp_path)
+
+
+# --------------------------------------------------------------------------------------------------
+# review C2 and F5: demo until a model can be ranked; runs_in_window <= window; demo runs
+# --------------------------------------------------------------------------------------------------
+
+
+def _complete_sums(start: date, now: datetime, models: list[str], run_hour: int = 0) -> pd.DataFrame:
+    rows = []
+    d = start
+    while d <= now.date():
+        for m in models:
+            for lead in config.MODELS[m].leads_for(run_hour):
+                if aggregate.run_time(d, run_hour) + timedelta(hours=lead + config.SCORE_DELAY_H) <= now:
+                    rows.append(dict(date=d, run_hour=run_hour, model=m, variable="t2m", region="global",
+                                     lead_h=lead, n=10, sum_e=1.0, sum_e2=10.0 + models.index(m),
+                                     sum_abs_e=5.0, sum_f=0.0, sum_f2=0.0, sum_o=0.0, sum_o2=0.0, sum_fo=0.0,
+                                     n_large_err=0))
+        d += timedelta(days=1)
+    return pd.DataFrame(rows)
+
+
+def test_demo_lasts_until_a_model_is_eligible():
+    """Archive from 1 Nov, every model complete. Before the fix, 30 Nov to 2 Dec gave ranked boards with
+    no ranked model and runs_in_window up to 33 of 30 (the review simulation)."""
+    models = json_export.board_models("t2m", 0)
+    w = config.WINDOWS[0]
+    seen = []
+    for day in range(28, 36):
+        now = datetime(2026, 11, 1, 12, tzinfo=timezone.utc) + timedelta(days=day)
+        b = json_export.build_board(_complete_sums(date(2026, 11, 1), now, models), param="t2m",
+                                    region="global", run_hour=0, window=w, now=now, generated_at="x")
+        n_ranked = sum(m["ranked"] for m in b["models"])
+        assert b["runs_in_window"] <= w.days
+        assert b["demo"] or n_ranked > 0          # never a ranked board with nobody ranked
+        assert b["ranked"] == (not b["demo"])
+        seen.append(b["demo"])
+    assert seen[0] and not seen[-1]               # it does switch to ranked
+
+
+def test_demo_runs_count_is_the_common_sample():
+    """code/review N5: ICON missing one of two runs; every model is scored on 1 shared run, so
+    every model's 'runs' is 1 (before: IFS 2, ICON 1)."""
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+    rows = []
+    for d, ms in ((date(2026, 12, 18), ["ifs025"]), (date(2026, 12, 19), ["ifs025", "icon"])):
+        for m in ms:
+            rows.append(dict(date=d, run_hour=12, model=m, variable="t2m", region="global", lead_h=6, n=5,
+                             sum_e=0.0, sum_e2=5.0, sum_abs_e=5.0, sum_f=0.0, sum_f2=0.0, sum_o=0.0, sum_o2=0.0,
+                             sum_fo=0.0, n_large_err=0))
+    b = json_export.build_board(pd.DataFrame(rows), param="t2m", region="global", run_hour=12,
+                                window=config.WINDOWS[0], now=now, generated_at="x")
+    assert b["demo"]
+    runs = {m["model"]: m["runs"][0] for m in b["models"] if m["model"] in ("ifs025", "icon")}
+    assert runs == {"ifs025": 1, "icon": 1}
+
+
+def test_runs_in_window_counts_per_lead():
+    dates = {6: [date(2026, 12, 1), date(2026, 12, 2)], 240: [date(2026, 11, 22), date(2026, 11, 23)]}
+    sums = pd.DataFrame({"lead_h": [6, 6, 240, 240], "n": [1, 1, 1, 1],
+                         "date": [date(2026, 12, 1), date(2026, 12, 2), date(2026, 11, 22), date(2026, 11, 23)]})
+    assert json_export.runs_in_window(sums, dates) == 2   # was 4: dates of different leads added up
+
+
+# --------------------------------------------------------------------------------------------------
+# review N1: placeholder corrections with T = Td = 273.15 K and nothing else
+# --------------------------------------------------------------------------------------------------
+
+BASE = [("blockNumber", 30), ("stationNumber", 252), ("stationType", 1), ("year", 2026), ("month", 12),
+        ("day", 19), ("hour", 12), ("minute", 0), ("latitude", 58.4), ("longitude", 112.7)]
+
+
+def test_placeholder_t_td_is_dropped():
+    p = s.parse_subset(BASE + [("airTemperature", 273.15), ("dewpointTemperature", 273.15)])
+    assert p["values"]["t2m"] is None and p["values"]["td2m"] is None
+    # a real 0.0 / 0.0 report with wind or pressure is kept (45 such subsets on 19 to 20 Dec)
+    q = s.parse_subset(BASE + [("airTemperature", 273.15), ("dewpointTemperature", 273.15), ("windSpeed", 3.6)])
+    assert q["values"]["t2m"] == 0.0 and q["values"]["td2m"] == 0.0
+
+
+def test_placeholder_correction_never_replaces_the_original():
+    """Mamakan 30252, 19 Dec 12 UTC: original -28.4 / -30.8 degC, two corrections with only T = Td = 0."""
+    t = utc(2026, 12, 19, 12)
+    orig = s.parse_subset(BASE + [("airTemperature", 244.75), ("dewpointTemperature", 242.35),
+                                  ("pressureReducedToMeanSeaLevel", 102700.0)])
+    corr = s.parse_subset(BASE + [("airTemperature", 273.15), ("dewpointTemperature", 273.15)])
+    reps = [s.SubsetReport(**orig, update_seq=0, message_hash="0" * 16, order=(1, 0, 1)),
+            s.SubsetReport(**corr, update_seq=1, message_hash="1" * 16, order=(2, 0, 1)),
+            s.SubsetReport(**corr, update_seq=2, message_hash="2" * 16, order=(2, 1, 1))]
+    df = s.reports_to_obs(reps).set_index("variable")
+    assert df.at["t2m", "value"] == pytest.approx(-28.4) and df.at["td2m", "value"] == pytest.approx(-30.8)
+    assert df.at["t2m", "flags"] == 0
+    assert s.placeholder_hashes(reps) == {"1" * 16, "2" * 16}
+
+
+# --------------------------------------------------------------------------------------------------
+# review N2: dewpoint with an impossible observed relative humidity
+# --------------------------------------------------------------------------------------------------
+
+
+def test_relative_humidity_known_answer():
+    # e(20) = 6.112 exp(352.4 / 263.12) = 6.112 x 3.81653 = 23.327 hPa
+    # e(-20) = 6.112 exp(-352.4 / 223.12) = 6.112 x 0.206095 = 1.25965 hPa; RH = 5.400 %
+    assert qc.relative_humidity_pct(np.array([20.0]), np.array([-20.0]))[0] == pytest.approx(5.400, abs=0.005)
+
+
+def test_too_dry_flags_td_only():
+    """Kolding 06108: T 5.9, Td -53.9 degC gives RH 0.44 %, rejected. Catalina KAVX in offshore flow,
+    T 21, Td -14 degC gives RH 8.4 %: kept (KLAX, KNTD and KCRQ were dry too that day)."""
+    rows, orows = [], []
+    for stn, t, td in (("S:10001", 5.9, -53.9), ("S:10002", 21.0, -14.0)):
+        for var, o in (("t2m", t), ("td2m", td)):
+            orows.append({"station": stn, "time": VT, "value": o, "variable": var})
+            for m in (A, B):
+                rows.append({"model": m, "run": DAY1, "lead": LEAD, "station": stn, "variable": var, "value": o})
+    p = pairs_of(fc_frame(rows), obs_frame(orows))
+    bad = p.loc[(p["qc_flag"] & QCF["range"]) != 0, ["station_id", "variable"]].drop_duplicates()
+    assert bad.values.tolist() == [["S:10001", "td2m"]]
+
+
+# --------------------------------------------------------------------------------------------------
+# review C4: availability counts a linked METAR's reports for its SYNOP station
+# --------------------------------------------------------------------------------------------------
+
+
+def test_availability_uses_linked_metar():
+    start, end = utc(2026, 11, 1), utc(2026, 11, 11)   # 10 days, 40 synoptic times
+    slots = qc.synoptic_slots(start, end)
+    rows = [{"station": "S:16716", "time": t, "value": 1.0} for t in slots if t.hour in (0, 12)]
+    rows += [{"station": "M:LGAV", "time": t, "value": 1.0, "source_detail": "awc_metar_cache"} for t in slots]
+    obs = obs_frame(rows)
+    assert ["S:16716", "t2m"] in qc.unavailable(obs, start, end).values.tolist()          # SYNOP alone: 50 %
+    assert not len(qc.unavailable(obs, start, end, links={"M:LGAV": "S:16716"}))
+
+
+# --------------------------------------------------------------------------------------------------
+# review N3 and F4, review C3: station heights and WIGOS twins
+# --------------------------------------------------------------------------------------------------
+
+
+def test_clean_height_and_feet():
+    assert st.clean_height(9999) is None and st.clean_height(float("nan")) is None
+    assert st.clean_height(-388.0) == -388.0
+    # KEOD: 593 ft = 593 x 0.3048 = 180.7 m, DEM 177 m -> converted
+    assert st.feet_to_m_if_feet(593.0, 177.0) == (180.7, True)
+    # KC24: 8680 ft = 2645.7 m, DEM 2637 m -> converted
+    assert st.feet_to_m_if_feet(8680.0, 2637.0) == (2645.7, True)
+    # KDEN 1656 m, DEM 1645 m: a metre value, left alone
+    assert st.feet_to_m_if_feet(1656.0, 1645.0) == (1656.0, False)
+    # Rome Urbe LIQI-like case: 2138 m against a DEM of 1666 m; as feet 651.7 m: no match, left alone
+    assert st.feet_to_m_if_feet(2138.0, 1666.0) == (2138.0, False)
+    assert st.feet_to_m_if_feet(593.0, None) == (593.0, False)
+    # Vestmannaeyjar 04048: 118 m, its rounded position is in the sea (DEM 0 m); 118 ft = 36.0 m would
+    # match a loose tolerance, but a DEM under 30 m is never used
+    assert st.feet_to_m_if_feet(118.0, 0.0) == (118.0, False)
+
+
+def _synop(rows):
+    return pd.DataFrame(rows, columns=["station_id", "wmo_id", "wigos_id", "name", "lat", "lon", "elev_m",
+                                       "station_type", "last_seen"])
+
+
+def _awc(icao, wmo, lat, lon, elev, country="US"):
+    return {"icaoId": icao, "wmoId": wmo, "site": icao, "lat": lat, "lon": lon, "elev": elev,
+            "country": country, "siteType": ["METAR"]}
+
+
+def test_catalogue_heights_and_twins():
+    t = pd.Timestamp("2026-12-19 12:00", tz="UTC")
+    syn = _synop([
+        ("S:13272", "13272", None, "BEOGRAD", 44.8184, 20.3091, None, "manned", t),     # no SYNOP height
+        ("S:80342", "80342", None, "PASTO", 1.3964, -77.2911, 9999.0, "manned", t),    # missing code
+        ("S:40180", "40180", None, "BEN-GURION", 32.0, 34.8833, 41.0, "manned", t),
+        ("S:0-376-0-180", None, "0-376-0-180", "Lod", 32.005, 34.8833, 41.0, "automatic", t),     # 0.56 km
+        ("S:40183", "40183", None, "JERUSALEM", 31.7700, 35.2200, 810.0, "manned", t),
+        ("S:0-376-0-551", None, "0-376-0-551", "Givat Ram", 31.7700, 35.1930, 770.0, "automatic", t),  # 2.6 km
+    ])
+    recs = [_awc("LYBE", "13272", 44.8184, 20.3091, 93.0, "RS"), _awc("KEOD", None, 36.5682, -87.4808, 593.0)]
+    cat, rep = st.build_catalogue(syn, recs, dem={"M:KEOD": 177.0})
+    schema.validate_frame(cat, schema.STATIONS)
+    row = cat.set_index("station_id")
+    assert row.at["S:13272", "elev_m"] == 93.0 and row.at["S:13272", "source"].endswith(";elev_from_awc")
+    assert pd.isna(row.at["S:80342", "elev_m"])
+    assert row.at["M:KEOD", "elev_m"] == pytest.approx(180.7) and row.at["M:KEOD", "source"].endswith("elev_feet_to_m")
+    assert "S:0-376-0-180" not in row.index and "S:0-376-0-551" in row.index
+    assert rep["wigos_twins"] == ["S:0-376-0-180"]
+
+
+# --------------------------------------------------------------------------------------------------
+# review C5: AIGFS lists NOMADS only for runs it still needs, and not every pass
+# --------------------------------------------------------------------------------------------------
+
+
+def test_aigfs_stored_runs_are_never_listed(tmp_path):
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(hours=30)
+    f = aigfs.make_fetcher("aigfs", session=FakeSession({}), data_dir=tmp_path)
+    day = since.replace(hour=0, minute=0, second=0, microsecond=0)
+    while day <= now:
+        for h in f.spec.scored_cycles():
+            run = day.replace(hour=h)
+            if run >= since and run + timedelta(hours=f.spec.delay_h[0]) <= now:
+                p = io.fc_path("aigfs", run, tmp_path)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"")
+        day += timedelta(days=1)
+    f.available_runs(since)
+    assert f.session.calls == []          # nothing to list: not even the prod root
+
+
+def test_aigfs_waiting_run_listed_once_per_interval(tmp_path):
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(hours=30)
+    days = sorted({(now - timedelta(days=k)).strftime("%Y%m%d") for k in range(3)})
+    root = "".join(f'<A HREF="aigfs.{d}/">aigfs.{d}/</A>\n' for d in days).encode()
+    sess = FakeSession({f"{aigfs.NOMADS_PROD}/": root})   # run listings are 404: runs stay "waiting"
+    aigfs.make_fetcher("aigfs", session=sess, data_dir=tmp_path).available_runs(since)
+    first = len(sess.calls)
+    assert first >= 1
+    aigfs.make_fetcher("aigfs", session=sess, data_dir=tmp_path).available_runs(since)   # a new pass
+    assert len(sess.calls) == first        # within LIST_MIN_INTERVAL: no new requests

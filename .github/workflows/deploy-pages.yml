@@ -1,0 +1,90 @@
+# Deploy the site bundle the server built to GitHub Pages (dossier 8.2). Started only by server/publish.sh through
+# POST /repos/{owner}/{repo}/actions/workflows/deploy-pages.yml/dispatches, or by hand from the Actions tab.
+# The bundle comes from the Caddy test site at a fixed URL; git holds code only, never data.
+# Sources read on 20 Dec 2026: GitHub docs "Events that trigger workflows" (workflow_dispatch; the file must be on the
+# default branch), "Control the concurrency of workflows and jobs", actions/upload-pages-artifact v5.0.1 README and
+# action.yml (artifact rules; retention-days default 1), actions/deploy-pages v5.0.1 action.yml.
+name: Deploy Pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_url:
+        description: "https URL of site.tar.gz on the Caddy test site"
+        required: true
+        type: string
+      sha256:
+        description: "sha256 of site.tar.gz, 64 lower-case hex characters"
+        required: true
+        type: string
+      build_id:
+        description: "build id written by publish.sh (also in build.json)"
+        required: false
+        type: string
+        default: ""
+
+# Nothing by default; the deploy job asks for exactly what deploy-pages needs.
+permissions: {}
+
+# Never two deploys at once. A newer dispatch waiting behind a running one replaces an older waiting one (the default
+# "single" queue), which is what we want: only the newest bundle matters, and the fixed URL holds only the newest.
+concurrency:
+  group: pages-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download the bundle and check its sha256
+        # Inputs go through env, never straight into the script, so no input can inject shell code.
+        env:
+          BUNDLE_URL: ${{ inputs.bundle_url }}
+          BUNDLE_SHA256: ${{ inputs.sha256 }}
+          BUILD_ID: ${{ inputs.build_id }}
+          # Optional repository variable: when set, the URL must start with it (e.g. https://test.example.org/_bundle/).
+          URL_PREFIX: ${{ vars.MLB_BUNDLE_URL_PREFIX }}
+        run: |
+          set -euo pipefail
+          [[ "$BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::sha256 must be 64 lower-case hex characters"; exit 1; }
+          [[ "$BUILD_ID" =~ ^[A-Za-z0-9_-]*$ ]] || { echo "::error::build_id may hold only letters, digits, _ and -"; exit 1; }
+          [[ "$BUNDLE_URL" == https://* ]] || { echo "::error::bundle_url must be https"; exit 1; }
+          if [ -n "$URL_PREFIX" ] && [[ "$BUNDLE_URL" != "$URL_PREFIX"* ]]; then
+            echo "::error::bundle_url is not under MLB_BUNDLE_URL_PREFIX"; exit 1
+          fi
+          echo "build ${BUILD_ID:-unknown} from $BUNDLE_URL"
+          curl -fsSL --proto '=https' --retry 3 --retry-delay 10 --max-time 600 --max-filesize 1073741824 \
+            -A 'model-leaderboard/0.1' -o "$RUNNER_TEMP/site.tar.gz" "$BUNDLE_URL"
+          echo "$BUNDLE_SHA256  $RUNNER_TEMP/site.tar.gz" | sha256sum -c -
+          # Only plain files and folders, relative names, no "..": the Pages artifact rules.
+          bad_type=$(tar -tvzf "$RUNNER_TEMP/site.tar.gz" | cut -c1 | grep -v '^[-d]$' || true)
+          [ -z "$bad_type" ] || { echo "::error::the bundle holds links or special files"; exit 1; }
+          bad_name=$(tar -tzf "$RUNNER_TEMP/site.tar.gz" | grep -E '(^/|(^|/)\.\.(/|$))' || true)
+          [ -z "$bad_name" ] || { echo "::error::the bundle holds absolute or .. paths"; exit 1; }
+          mkdir -p _site
+          tar -xzf "$RUNNER_TEMP/site.tar.gz" -C _site --no-same-owner --no-same-permissions
+          [ -f _site/data/manifest.json ] || { echo "::error::no data/manifest.json in the bundle"; exit 1; }
+          if [ -n "$BUILD_ID" ]; then
+            grep -q "\"build_id\": \"$BUILD_ID\"" _site/build.json || { echo "::error::build.json does not name $BUILD_ID"; exit 1; }
+          fi
+          du -sh _site
+
+      - name: Upload the Pages artifact
+        # v5.0.1, pinned to its commit (tag read through the GitHub API on 20 Dec 2026).
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
+        with:
+          path: _site/
+          # The action's default, written out: the artifact is deleted after one day.
+          retention-days: 1
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        # v5.0.1, pinned to its commit (tag read through the GitHub API on 20 Dec 2026).
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
