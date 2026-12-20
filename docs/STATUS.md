@@ -332,3 +332,19 @@ Each board is one run here: the common sample of the models present.
 - **Tests:**
   - New: `tests/test_bundle.py`; a demo-board brute-force test; tests for `pick_default_lead`, the file mode, `show` and NaN station names.
   - Two tests were updated to the new contracts: the CLI dispatch table, and the 6.3 premise of the float32 rounding test. The old below-the-line test now runs with the demo switch off; it was not weakened.
+
+## Memory at full scale (20 Dec 2026)
+
+The server jobs run under `MemoryMax=4G`. Matching a full run (9 models, 40 leads, about 7.2 M pairs) in one piece would come close to that limit.
+
+| What | Before | After |
+|---|---|---|
+| Merging one full run into its pairs file, synthetic, 7.2 M rows in chunks of 4 leads | about 4 GB (16 GB at 28.8 M rows) | 1.59 GB |
+| `match` on the 4 real runs stored here (leads up to +48 h) | 3.05 GB | 2.55 GB |
+
+- **Merge:** partition replace now runs in Arrow (`io._merge_arrow`). String columns stay as dictionaries, the key sort goes through dictionary ranks, and the file is written in batches of 500,000 rows.
+  - Known-answer check: on the real run 18 Dec 12Z, written in 2-lead chunks plus one partition replace, the output is identical to the pandas path (1,001,836 rows).
+  - New test: `tests/test_io.py::test_pairs_arrow_merge_equals_pandas_merge`.
+- **Match:** leads go in chunks of `config.MATCH_LEAD_CHUNK = 4` (a proposal). The station QC statistics are summed per chunk.
+  - Check: all 4 real runs re-matched in one piece and in 4-lead chunks give identical pairs files and the same station QC (4 of 4).
+- **Not measured:** a real full 40-lead match. It is first measured on the server's back-fill.
