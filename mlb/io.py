@@ -281,12 +281,22 @@ def read_obs(start: datetime, end: datetime, data_dir: Path | None = None, *,
              variables: Iterable[str] | None = None, station_ids: Iterable[str] | None = None) -> pd.DataFrame:
     """OBS rows with start <= obs_time < end (aware datetimes)."""
     start, end = _utc(start), _utc(end)
+    # The filters go into the Parquet read, so only the rows asked for become pandas rows (21 Dec 2026: the
+    # live poll read whole day files of every station first, which helped push the jobs past their
+    # memory budget). The mask below stays, so the result is the same rows as before.
+    filters: list[tuple[str, str, Any]] = [("obs_time", ">=", start), ("obs_time", "<", end)]
+    variables = None if variables is None else list(variables)
+    station_ids = None if station_ids is None else list(station_ids)
+    if variables:
+        filters.append(("variable", "in", sorted(set(variables))))
+    if station_ids:
+        filters.append(("station_id", "in", sorted(set(station_ids))))
     frames = []
     day = start.date()
     while datetime(day.year, day.month, day.day, tzinfo=timezone.utc) < end:
         p = obs_path(day, data_dir)
         if p.exists():
-            frames.append(read_frame(p, schema.OBS))
+            frames.append(read_frame(p, schema.OBS, filters=filters))
         day += timedelta(days=1)
     if not frames:
         return schema.empty_frame(schema.OBS)

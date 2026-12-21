@@ -127,6 +127,12 @@ LEADS: tuple[int, ...] = tuple(range(6, 241, 6))
 # Leads matched per step in score.match.match_run, so a full 40-lead run never sits in memory at once
 # (proposal, 20 Dec 2026: the jobs run under MemoryMax=4G; see RECORD.md for the measured peaks).
 MATCH_LEAD_CHUNK: int = 4
+# At most this many unseen DWD SYNOP files (the oldest) per poll in obs.synop_dwd.poll_dwd, so a backlog drains
+# over several polls and each one saves what it did (21 Dec 2026: the server's polls ran past their 15 min limit
+# over a whole day of files and were stopped before saving anything). A live poll sees a few new files. Measured
+# on 278 stored files over a full archive: one poll over all 278 peaked at 1.32 GB; steps of 20 or 100 files
+# inside one poll peaked higher (1.99 and 1.75 GB), because each step merges into the whole day file again.
+DWD_POLL_MAX_FILES: int = 100
 #: Headline columns: day 1, 3, 5, 7 and 10 (dossier 6.3, 7.2).
 HEADLINE_LEADS: tuple[int, ...] = (24, 72, 120, 168, 240)
 #: A lead L of a run started at t is scored at t + L + SCORE_DELAY_H (dossier 5.6, obs recommendation).

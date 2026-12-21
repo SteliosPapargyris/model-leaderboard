@@ -544,7 +544,12 @@ def poll_dwd(*, data_dir: Path | None = None, session: PoliteSession | None = No
              max_files: int | None = None, keep_raw: bool = True, now: datetime | None = None) -> PollResult:
     """One poll: list the folder, download files not seen before (oldest first), decode, de-duplicate,
     merge into the OBS archive and the SYNOP station-metadata store, then record the names as seen.
-    A file that fails to download is left for the next poll."""
+    A file that fails to download is left for the next poll.
+
+    At most ``max_files`` (default config.DWD_POLL_MAX_FILES), the oldest unseen ones, are taken per poll,
+    so a backlog drains over several polls and each poll saves what it did (21 Dec 2026: on the server a
+    poll over the whole day's backlog ran past its 15 min limit and was stopped before it saved anything,
+    so every poll started again from zero)."""
     session = session or make_session()
     now = now or utc_now()
     res = PollResult()
@@ -553,8 +558,8 @@ def poll_dwd(*, data_dir: Path | None = None, session: PoliteSession | None = No
     res.files_listed = len(files)
     seen = load_state(data_dir)
     todo = [(n, t) for n, t in files if n not in seen]
-    if max_files is not None:
-        todo = todo[-max_files:]
+    cap = config.DWD_POLL_MAX_FILES if max_files is None else max_files
+    todo = todo[:max(1, int(cap))]
     reports: list[SubsetReport] = []
     done: list[str] = []
     for f_i, (name, ftime) in enumerate(todo):
