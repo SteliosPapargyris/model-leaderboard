@@ -133,6 +133,13 @@ MATCH_LEAD_CHUNK: int = 4
 # on 278 stored files over a full archive: one poll over all 278 peaked at 1.32 GB; steps of 20 or 100 files
 # inside one poll peaked higher (1.99 and 1.75 GB), because each step merges into the whole day file again.
 DWD_POLL_MAX_FILES: int = 100
+# DuckDB in the export (export.json_export.pairs_numbers): its own memory cap and threads, spilling to TMPDIR past
+# the cap. Without them DuckDB sizes itself from the whole machine, and on the server the kernel throttled it at
+# the score job's MemoryHigh=4G instead (21 Dec 2026: 4.25 GB in use, 259,185 memory.high events). Local check on
+# 2.87 M pairs: the same 50 JSON files with no cap and at 2GB, 300MB and 150MB; 60MB fails (out of memory). The
+# server holds about 20 times more pairs, so the floor there may be 1.2 to 3 GB: 3GB, under the job's 4G.
+DUCKDB_MEMORY_LIMIT: str = "3GB"
+DUCKDB_THREADS: int = 2
 #: Headline columns: day 1, 3, 5, 7 and 10 (dossier 6.3, 7.2).
 HEADLINE_LEADS: tuple[int, ...] = (24, 72, 120, 168, 240)
 #: A lead L of a run started at t is scored at t + L + SCORE_DELAY_H (dossier 5.6, obs recommendation).

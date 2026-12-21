@@ -143,7 +143,10 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
     qc_cols = ["win", "run_hour", "variable", "region", *schema.QC_FLAGS]
     if not files:
         return pd.DataFrame(columns=act_cols), pd.DataFrame(columns=qc_cols)
-    con = duckdb.connect()
+    spill = Path(tempfile.gettempdir()) / "mlb_duckdb"
+    spill.mkdir(parents=True, exist_ok=True)
+    con = duckdb.connect(config={"memory_limit": config.DUCKDB_MEMORY_LIMIT, "threads": int(config.DUCKDB_THREADS),
+                                 "temp_directory": str(spill), "preserve_insertion_order": False})
     try:
         con.execute("SET TimeZone='UTC'")
         con.register("wins", windows_table(now))
