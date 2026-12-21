@@ -17,7 +17,7 @@ from mlb.export import json_export
 from mlb.fc import aigfs
 from mlb.obs import synop_dwd as s
 from mlb.obs import stations as st
-from mlb.score import aggregate, qc
+from mlb.score import aggregate, qc, rank
 from tests.conftest import utc
 from tests.test_fc_noaa_cira import FakeSession
 from tests.test_score_known import A, B, DAY1, LEAD, fc_frame, obs_frame, pairs_of
@@ -99,11 +99,12 @@ def test_demo_lasts_until_a_model_is_eligible():
 
 def test_demo_runs_count_is_the_common_sample():
     """code/review N5: the 'runs' of a model in the demo's common sample is the common sample's count.
-    21 Dec 2026: ICON with 1 of IFS's 2 runs (50% < 90%) is no longer in that sample; it is shown on its
-    own run and named in the note, and IFS keeps both runs."""
+    21 Dec 2026: ICON with 1 of IFS's 3 runs (33% < 50%) is not in that sample; it is shown on its
+    own run and named in the note, and IFS keeps its 3 runs."""
     now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
     rows = []
-    for d, ms in ((date(2026, 12, 18), ["ifs025"]), (date(2026, 12, 19), ["ifs025", "icon"])):
+    for d, ms in ((date(2026, 12, 17), ["ifs025"]), (date(2026, 12, 18), ["ifs025"]),
+                  (date(2026, 12, 19), ["ifs025", "icon"])):
         for m in ms:
             rows.append(dict(date=d, run_hour=12, model=m, variable="t2m", region="global", lead_h=6, n=5,
                              sum_e=0.0, sum_e2=5.0, sum_abs_e=5.0, sum_f=0.0, sum_f2=0.0, sum_o=0.0, sum_o2=0.0,
@@ -112,7 +113,7 @@ def test_demo_runs_count_is_the_common_sample():
                                 window=config.WINDOWS[0], now=now, generated_at="x")
     assert b["demo"]
     runs = {m["model"]: m["runs"][0] for m in b["models"] if m["model"] in ("ifs025", "icon")}
-    assert runs == {"ifs025": 2, "icon": 1}
+    assert runs == {"ifs025": 3, "icon": 1}
     assert config.MODELS["icon"].name in b["notes"][0] and "shorter record" in b["notes"][0]
 
 
@@ -297,3 +298,29 @@ def test_aigfs_waiting_run_listed_once_per_interval(tmp_path):
     assert first >= 1
     aigfs.make_fetcher("aigfs", session=sess, data_dir=tmp_path).available_runs(since)   # a new pass
     assert len(sess.calls) == first        # within LIST_MIN_INTERVAL: no new requests
+
+
+def test_demo_sample_keeps_a_model_a_few_days_short():
+    """21 Dec 2026, the server's t2m board at +72 h: IFS 26 days, GFS 29, AIFS 20, ICON 2. At 0.9 of the best,
+    IFS (the reference) was put apart. At 0.5 (Stelios, option A) IFS and AIFS share the group, ICON does not.
+    Known answer: the group's dates are AIFS's 20, every model in it shows 20 runs; ICON shows its own 2."""
+    now = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
+    days = [date(2026, 11, 20) + timedelta(days=k) for k in range(29)]
+    have = {"gfs025": days, "ifs025": days[3:], "aifs_single": days[9:], "icon": days[-5:-3]}
+    rows = []
+    for m, ds in have.items():
+        for d in ds:
+            rows.append(dict(date=d, run_hour=0, model=m, variable="t2m", region="global", lead_h=72, n=5,
+                             sum_e=0.0, sum_e2=5.0, sum_abs_e=5.0, sum_f=0.0, sum_f2=0.0, sum_o=0.0, sum_o2=0.0,
+                             sum_fo=0.0, n_large_err=0))
+    s = pd.DataFrame(rows)
+    assert rank.demo_sample_at_lead(s, days, list(have)) == {"gfs025", "ifs025", "aifs_single"}
+    b = json_export.build_board(s, param="t2m", region="global", run_hour=0, window=config.WINDOWS[0],
+                                now=now, generated_at="x")
+    assert b["demo"]
+    i = b["leads"].index(72)
+    runs = {m["model"]: m["runs"][i] for m in b["models"] if m["model"] in have}
+    assert runs == {"gfs025": 20, "ifs025": 20, "aifs_single": 20, "icon": 2}
+    note = b["notes"][0]
+    assert config.MODELS["icon"].name in note and config.MODELS["ifs025"].name not in note
+    assert config.MODELS["aifs_single"].name not in note

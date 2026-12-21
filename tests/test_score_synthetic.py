@@ -200,7 +200,7 @@ def test_window_rmse_recomputed_from_pairs(world, monkeypatch):
 
 def test_demo_board_common_sample_recomputed_from_pairs(world):
     """Demo boards (window holds fewer runs than its days): never ranked, a 'Demo, not ranked' note,
-    and the models with at least 90% of the best model's (lead, date) cells scored at a lead on the run
+    and the models with at least half of the best model's run dates scored at a lead on the run
     dates they all share; a model with a shorter record on its own dates (21 Dec 2026). Independent route:
     brute force from PAIRS."""
     out = json_export.build_site(now=NOW, data_dir=world)
@@ -220,7 +220,7 @@ def test_demo_board_common_sample_recomputed_from_pairs(world):
         in_window |= set(p.loc[(p["lead_h"] == lead) & p["run_init"].dt.date.isin(dates), "run_init"].dt.date)
     assert board["runs_in_window"] == len(in_window) < 30
     # Per lead, from PAIRS (runs with any row, QC or not): a model is in the common sample when it has at least
-    # 90% of the run dates of the best model at that lead; else it is scored on its own dates.
+    # half the run dates of the best model at that lead; else it is scored on its own dates.
     allp = pairs.loc[(pairs["variable"] == "t2m") & (pairs["run_hour"] == 0)]
     short_any: set[str] = set()
     for lead in config.LEADS:
@@ -228,15 +228,15 @@ def test_demo_board_common_sample_recomputed_from_pairs(world):
         qa = allp.loc[(allp["lead_h"] == lead) & allp["run_init"].dt.date.isin(dates)]
         cnt = qa.groupby("model")["run_init"].apply(lambda x: x.dt.date.nunique()).to_dict()
         if cnt:
-            short_any |= {m for m, c in cnt.items() if c < config.MODEL_RUN_AVAILABILITY * max(cnt.values())}
-    assert short_any == {"aigfs"}  # AIGFS skips one date in this world
-    assert config.MODELS["aigfs"].name in board["notes"][0] and "shorter record" in board["notes"][0]
+            short_any |= {m for m, c in cnt.items() if c < config.DEMO_SAMPLE_MIN_SHARE * max(cnt.values())}
+    assert short_any == set()  # AIGFS skips one date of 4 in this world: 75%, still in the group
+    assert "shorter record" not in board["notes"][0]
     for lead in (48, 240):
         i = board["leads"].index(lead)
         dates = set(aggregate.lead_window(0, lead, 30, NOW))
         qa = allp.loc[(allp["lead_h"] == lead) & allp["run_init"].dt.date.isin(dates)]
         cnt = qa.groupby("model")["run_init"].apply(lambda x: x.dt.date.nunique()).to_dict()
-        sample = {m for m, c in cnt.items() if c >= config.MODEL_RUN_AVAILABILITY * max(cnt.values())}
+        sample = {m for m, c in cnt.items() if c >= config.DEMO_SAMPLE_MIN_SHARE * max(cnt.values())}
         q = p.loc[(p["lead_h"] == lead) & p["run_init"].dt.date.isin(dates)]
         by_model = {m: set(g["run_init"].dt.date) for m, g in q.groupby("model")}
         common = set.intersection(*(by_model[m] for m in by_model if m in sample))

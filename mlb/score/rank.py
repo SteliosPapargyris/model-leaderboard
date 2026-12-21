@@ -84,12 +84,13 @@ def eligible_models(rows: pd.DataFrame, dates_by_lead: Mapping[int, Sequence[dat
 
 
 def demo_sample_at_lead(rows: pd.DataFrame, dates: Sequence[date], models: Sequence[str], *,
-                        threshold: float = config.MODEL_RUN_AVAILABILITY) -> set[str]:
+                        threshold: float = config.DEMO_SAMPLE_MIN_SHARE) -> set[str]:
     """The models of a demo board's common sample at one lead: those with at least ``threshold`` of the run
     dates of the best-covered model at that lead. A model with a much shorter record (an archive that keeps
     days, not weeks) is shown on its own dates instead of cutting every model down to its few runs
     (21 Dec 2026: on the server ICON and AICON, with 1 to 2 days of runs, left every model at 1 to 2 runs at
-    +6 h and +24 h). Per lead, so a model that publishes fewer leads, or a long lead that is still empty for
+    +6 h and +24 h). Threshold config.DEMO_SAMPLE_MIN_SHARE (0.5): at 0.9 the reference IFS, 3 days short
+    of 29, was put apart too (21 Dec 2026). Per lead, so a model that publishes fewer leads, or a long lead that is still empty for
     everyone, changes nothing elsewhere. With no rows, every model (the old rule).
 
     ``rows``: DAILY_SUMS rows of one (param, region, run_hour, lead_h); ``dates`` the lead's window."""

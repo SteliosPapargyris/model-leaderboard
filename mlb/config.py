@@ -335,6 +335,10 @@ REPORT_WINDOW_MIN = 30
 STATION_AVAILABILITY = 0.90
 #: A model with under this share of expected runs in the window is listed below the line (proposal, 6.5).
 MODEL_RUN_AVAILABILITY = 0.90
+#: On a demo board (not ranked yet), a model joins the like-for-like group at a lead when it has at least this
+#: share of the run dates of the best-covered model there; else it is shown on its own runs. 0.5, Stelios,
+#: 21 Dec 2026 (option A): at 0.9 the reference IFS, 26 of 29 days at +72 h, was put apart like ICON with 1 to 2.
+DEMO_SAMPLE_MIN_SHARE = 0.5
 #: Station pressure range check, hPa [method-28].
 STATION_PRESSURE_RANGE_HPA: tuple[float, float] = (300.0, 1100.0)
 #: D6: reference model for skill scores and paired-difference intervals.
