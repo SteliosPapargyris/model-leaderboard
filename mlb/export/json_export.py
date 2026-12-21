@@ -146,54 +146,68 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
     spill = Path(tempfile.gettempdir()) / "mlb_duckdb"
     spill.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect(config={"memory_limit": config.DUCKDB_MEMORY_LIMIT, "threads": int(config.DUCKDB_THREADS),
-                                 "temp_directory": str(spill), "preserve_insertion_order": False})
+                                 "temp_directory": str(spill), "preserve_insertion_order": False,
+                                 "max_temp_directory_size": config.DUCKDB_MAX_TEMP})
+    # One piece per run hour and parameter (21 Dec 2026: the whole 30 days at once spilled 12 GiB on the server
+    # and failed). Every grouping below holds run_hour (from run_init) and variable, so the pieces are disjoint
+    # and their union is the same result as one query.
+    counts = ", ".join(f"SUM(CASE WHEN (qc_flag & {bit}) <> 0 THEN 1 ELSE 0 END) AS \"{name}\""
+                       for name, bit in schema.QC_FLAGS.items())
+    act_parts: list[pd.DataFrame] = []
+    qc_parts: list[pd.DataFrame] = []
     try:
         con.execute("SET TimeZone='UTC'")
         con.register("wins", windows_table(now))
-        base = """
-        WITH p AS (
-            SELECT model, run_init, CAST(run_hour AS INTEGER) AS run_hour, CAST(lead_h AS INTEGER) AS lead_h,
-                   station_id, variable, CAST(fc_corr AS DOUBLE) AS f, CAST(obs AS DOUBLE) AS o,
-                   qc_flag, is_europe, is_greece, CAST(run_init AS DATE) AS d
-            FROM read_parquet(?)),
-        pres AS (SELECT run_init, variable, lead_h, COUNT(DISTINCT model) AS nm FROM p GROUP BY ALL),
-        held AS (SELECT run_init, variable, lead_h, station_id, COUNT(*) AS nc FROM p WHERE qc_flag = 0 GROUP BY ALL),
-        ok AS (SELECT p.* FROM p JOIN pres USING (run_init, variable, lead_h)
-               JOIN held USING (run_init, variable, lead_h, station_id)
-               WHERE p.qc_flag = 0 AND held.nc = pres.nm),
-        w AS (SELECT ok.*, wins.win FROM ok JOIN wins
-              ON ok.run_hour = wins.run_hour AND ok.lead_h = wins.lead_h AND ok.d BETWEEN wins.d0 AND wins.d1),
-        st AS (SELECT win, run_hour, variable, lead_h, model, station_id, bool_or(is_europe) AS ie,
-                      bool_or(is_greece) AS ig, COUNT(*) AS n, stddev_samp(f) AS sf, stddev_samp(o) AS so
-               FROM w GROUP BY ALL),
-        good AS (SELECT * FROM st WHERE n >= {min_cases} AND so > 1e-9)
-        """.format(min_cases=int(min_cases))
-        sel = []
-        for region in config.REGION_IDS:
-            col = config.REGIONS[region].column
-            where = "" if col is None else f" WHERE {'ie' if col == 'is_europe' else 'ig'}"
-            sel.append(f"SELECT win, run_hour, variable, lead_h, model, '{region}' AS region, "
-                       f"median(sf / so) AS activity FROM good{where} GROUP BY win, run_hour, variable, lead_h, model")
-        activity = con.execute(base + " UNION ALL ".join(sel), [files]).df()
-        counts = ", ".join(f"SUM(CASE WHEN (qc_flag & {bit}) <> 0 THEN 1 ELSE 0 END) AS \"{name}\""
-                           for name, bit in schema.QC_FLAGS.items())
-        qbase = """
-        WITH c AS (
-            SELECT DISTINCT run_init, CAST(run_hour AS INTEGER) AS run_hour, CAST(lead_h AS INTEGER) AS lead_h,
-                   station_id, variable, qc_flag, is_europe, is_greece, CAST(run_init AS DATE) AS d
-            FROM read_parquet(?)),
-        cw AS (SELECT c.*, wins.win FROM c JOIN wins
-               ON c.run_hour = wins.run_hour AND c.lead_h = wins.lead_h AND c.d BETWEEN wins.d0 AND wins.d1)
-        """
-        qsel = []
-        for region in config.REGION_IDS:
-            col = config.REGIONS[region].column
-            where = "" if col is None else f" WHERE {col}"
-            qsel.append(f"SELECT win, run_hour, variable, '{region}' AS region, {counts} FROM cw{where} "
-                        f"GROUP BY win, run_hour, variable")
-        qcount = con.execute(qbase + " UNION ALL ".join(qsel), [files]).df()
+        for run_hour in config.RUN_HOURS:
+            for variable in config.PARAM_IDS:
+                piece = f"WHERE run_hour = {int(run_hour)} AND variable = '{variable}'"
+                con.execute("""
+                CREATE OR REPLACE TEMP TABLE good AS
+                WITH p AS (
+                    SELECT model, run_init, CAST(run_hour AS INTEGER) AS run_hour, CAST(lead_h AS INTEGER) AS lead_h,
+                           station_id, variable, CAST(fc_corr AS DOUBLE) AS f, CAST(obs AS DOUBLE) AS o,
+                           qc_flag, is_europe, is_greece, CAST(run_init AS DATE) AS d
+                    FROM read_parquet(?) {piece}),
+                pres AS (SELECT run_init, variable, lead_h, COUNT(DISTINCT model) AS nm FROM p GROUP BY ALL),
+                held AS (SELECT run_init, variable, lead_h, station_id, COUNT(*) AS nc FROM p WHERE qc_flag = 0
+                         GROUP BY ALL),
+                ok AS (SELECT p.* FROM p JOIN pres USING (run_init, variable, lead_h)
+                       JOIN held USING (run_init, variable, lead_h, station_id)
+                       WHERE p.qc_flag = 0 AND held.nc = pres.nm),
+                w AS (SELECT ok.*, wins.win FROM ok JOIN wins
+                      ON ok.run_hour = wins.run_hour AND ok.lead_h = wins.lead_h AND ok.d BETWEEN wins.d0 AND wins.d1),
+                st AS (SELECT win, run_hour, variable, lead_h, model, station_id, bool_or(is_europe) AS ie,
+                              bool_or(is_greece) AS ig, COUNT(*) AS n, stddev_samp(f) AS sf, stddev_samp(o) AS so
+                       FROM w GROUP BY ALL)
+                SELECT * FROM st WHERE n >= {min_cases} AND so > 1e-9
+                """.format(piece=piece, min_cases=int(min_cases)), [files])
+                sel = []
+                for region in config.REGION_IDS:
+                    col = config.REGIONS[region].column
+                    where = "" if col is None else f" WHERE {'ie' if col == 'is_europe' else 'ig'}"
+                    sel.append(f"SELECT win, run_hour, variable, lead_h, model, '{region}' AS region, "
+                               f"median(sf / so) AS activity FROM good{where} "
+                               f"GROUP BY win, run_hour, variable, lead_h, model")
+                act_parts.append(con.execute(" UNION ALL ".join(sel)).df())
+                qbase = """
+                WITH c AS (
+                    SELECT DISTINCT run_init, CAST(run_hour AS INTEGER) AS run_hour, CAST(lead_h AS INTEGER) AS lead_h,
+                           station_id, variable, qc_flag, is_europe, is_greece, CAST(run_init AS DATE) AS d
+                    FROM read_parquet(?) {piece}),
+                cw AS (SELECT c.*, wins.win FROM c JOIN wins
+                       ON c.run_hour = wins.run_hour AND c.lead_h = wins.lead_h AND c.d BETWEEN wins.d0 AND wins.d1)
+                """.format(piece=piece)
+                qsel = []
+                for region in config.REGION_IDS:
+                    col = config.REGIONS[region].column
+                    where = "" if col is None else f" WHERE {col}"
+                    qsel.append(f"SELECT win, run_hour, variable, '{region}' AS region, {counts} FROM cw{where} "
+                                f"GROUP BY win, run_hour, variable")
+                qc_parts.append(con.execute(qbase + " UNION ALL ".join(qsel), [files]).df())
     finally:
         con.close()
+    activity = pd.concat(act_parts, ignore_index=True) if act_parts else pd.DataFrame(columns=act_cols)
+    qcount = pd.concat(qc_parts, ignore_index=True) if qc_parts else pd.DataFrame(columns=qc_cols)
     return activity[act_cols], qcount[qc_cols]
 
 

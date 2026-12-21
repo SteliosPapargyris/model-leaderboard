@@ -140,6 +140,9 @@ DWD_POLL_MAX_FILES: int = 100
 # server holds about 20 times more pairs, so the floor there may be 1.2 to 3 GB: 3GB, under the job's 4G.
 DUCKDB_MEMORY_LIMIT: str = "3GB"
 DUCKDB_THREADS: int = 2
+# DuckDB's spill on the 20 GB volume may not pass this (21 Dec 2026: one query spilled 12 GiB, the space it was
+# allowed, and failed); past it the export fails and the volume stays free for the other jobs.
+DUCKDB_MAX_TEMP: str = "4GiB"
 #: Headline columns: day 1, 3, 5, 7 and 10 (dossier 6.3, 7.2).
 HEADLINE_LEADS: tuple[int, ...] = (24, 72, 120, 168, 240)
 #: A lead L of a run started at t is scored at t + L + SCORE_DELAY_H (dossier 5.6, obs recommendation).
