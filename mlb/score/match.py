@@ -157,21 +157,29 @@ def borrow_orography(fc: pd.DataFrame, sources: pd.DataFrame | None = None, *,
         table = pd.concat([table.dropna(subset=["cell_elev_m"]), sources], ignore_index=True)
         table = table.drop_duplicates(subset=["model", "station_id"], keep="first")
     for model_id in out["model"].unique():
-        src = config.get_model(model_id).orography_from
-        if src is None:
-            continue
-        rows = (out["model"] == model_id) & out["cell_elev_m"].isna()
-        if not rows.any():
-            continue
-        s = table.loc[(table["model"] == src)].dropna(subset=["cell_elev_m"])
-        part = out.loc[rows, ["station_id", "cell_lat", "cell_lon"]].reset_index()
-        m = part.merge(s[["station_id", "cell_lat", "cell_lon", "cell_elev_m"]], on="station_id",
-                       how="left", suffixes=("", "_src"))
-        same = (np.abs(m["cell_lat"].astype("float64") - m["cell_lat_src"].astype("float64")) <= tol) & \
-               (_lon_diff(m["cell_lon"], m["cell_lon_src"]) <= tol)
-        m = m.loc[same.fillna(False).to_numpy()]
-        out.loc[m["index"].to_numpy(), "cell_elev_m"] = m["cell_elev_m"].to_numpy()
+        # The model's own cells first: orography is static, so a run whose own field failed to download
+        # (21 Dec 2026: S3 503 at step 0 for 13 IFS and AIFS runs) takes it from another run of the same
+        # model, which ``sources`` then holds (match._own_height_sources). Same cell within ``tol`` only.
+        for src in (model_id, config.get_model(model_id).orography_from):
+            if src is None:
+                continue
+            _fill_heights(out, table, model_id, src, tol)
     return out
+
+
+def _fill_heights(out: pd.DataFrame, table: pd.DataFrame, model_id: str, src: str, tol: float) -> None:
+    """Fill null cell_elev_m of ``model_id`` rows in ``out`` (in place) from ``src`` rows of ``table``."""
+    rows = (out["model"] == model_id) & out["cell_elev_m"].isna()
+    if not rows.any():
+        return
+    s = table.loc[(table["model"] == src)].dropna(subset=["cell_elev_m"])
+    part = out.loc[rows, ["station_id", "cell_lat", "cell_lon"]].reset_index()
+    m = part.merge(s[["station_id", "cell_lat", "cell_lon", "cell_elev_m"]], on="station_id",
+                   how="left", suffixes=("", "_src"))
+    same = (np.abs(m["cell_lat"].astype("float64") - m["cell_lat_src"].astype("float64")) <= tol) & \
+           (_lon_diff(m["cell_lon"], m["cell_lon_src"]) <= tol)
+    m = m.loc[same.fillna(False).to_numpy()]
+    out.loc[m["index"].to_numpy(), "cell_elev_m"] = m["cell_elev_m"].to_numpy()
 
 
 def height_correct(fc_raw: pd.Series, dz: pd.Series, variable: pd.Series, *,
@@ -408,6 +416,56 @@ def _orography_sources(models: Iterable[str], run: datetime, loaded: set[str],
     return pd.concat(frames, ignore_index=True) if frames else None
 
 
+def _own_height_sources(models: Iterable[str], run: datetime, data_dir: Path | None,
+                        tries: int = 6) -> pd.DataFrame | None:
+    """Cell heights from another run of the same model, for models with their own orography whose FC file
+    for ``run`` has rows without cell_elev_m (the step-0 field failed). Nearest runs first, earlier before
+    later; the first with heights is used."""
+    frames = []
+    for m in models:
+        if config.get_model(m).orography_from is not None:
+            continue
+        path = io.fc_path(m, run, data_dir)
+        if not path.exists() or not _has_null_heights(path):
+            continue
+        others = [r for r in io.list_fc_runs(m, data_dir) if r != run]
+        others.sort(key=lambda r: (abs((r - run).total_seconds()), r > run))
+        for r in others[:tries]:
+            df = io.read_frame(io.fc_path(m, r, data_dir), schema.FC,
+                               columns=["model", "station_id", "cell_lat", "cell_lon", "cell_elev_m"])
+            h = cell_heights(df).dropna(subset=["cell_elev_m"])
+            if len(h):
+                log.info("match %s: %s cell heights taken from its run %s", io.run_tag(run), m, io.run_tag(r))
+                frames.append(h)
+                break
+    return pd.concat(frames, ignore_index=True) if frames else None
+
+
+def _needs_height_rebuild(models: Sequence[str], run: datetime, ppath: Path, data_dir: Path | None) -> bool:
+    """True when a model with its own orography has FC rows of ``run`` without a cell height, another run of
+    it has heights (match._own_height_sources), and over config.HEIGHT_GAP_REBUILD_SHARE of its T and Td pairs
+    carry no_height: pairs built before the fix in borrow_orography."""
+    gap = [m for m in models if config.get_model(m).orography_from is None and io.fc_exists(m, run, data_dir)
+           and _has_null_heights(io.fc_path(m, run, data_dir))]
+    if not gap or _own_height_sources(gap, run, data_dir) is None:
+        return False
+    t = pq.read_table(ppath, columns=["model", "variable", "qc_flag"],
+                      filters=[("model", "in", gap), ("variable", "in", ["t2m", "td2m"])])
+    if not t.num_rows:
+        return False
+    df = t.to_pandas()
+    share = ((df["qc_flag"].astype("int64") & QC["no_height"]) != 0).groupby(df["model"]).mean()
+    return bool((share > config.HEIGHT_GAP_REBUILD_SHARE).any())
+
+
+def _has_null_heights(path: Path) -> bool:
+    """Any missing cell_elev_m (null or NaN) in an FC file."""
+    if "cell_elev_m" not in pq.read_schema(path).names:
+        return True
+    col = pq.read_table(path, columns=["cell_elev_m"]).column(0)
+    return bool(pc.any(pc.is_null(col, nan_is_null=True)).as_py())
+
+
 def _due_leads(run: datetime, now: datetime) -> list[int]:
     return [lead for lead in config.LEADS
             if run + timedelta(hours=lead + config.SCORE_DELAY_H) <= now]
@@ -436,6 +494,9 @@ def match_run(run: datetime, *, force: bool = False, data_dir: Path | None = Non
     ppath = io.pairs_path(run, data_dir)
     if ppath.exists() and not force:
         fc_newer = any(io.fc_path(m, run, data_dir).stat().st_mtime > ppath.stat().st_mtime for m in models)
+        if not fc_newer and _needs_height_rebuild(models, run, ppath, data_dir):
+            log.info("match %s: rebuilt in full (a model's T and Td pairs had no cell height)", io.run_tag(run))
+            fc_newer = True
         if not fc_newer:
             have = set(pq.read_table(ppath, columns=["lead_h"]).column("lead_h").to_pylist())
             final_before = now - timedelta(days=config.PROVISIONAL_DAYS)
@@ -455,6 +516,9 @@ def match_run(run: datetime, *, force: bool = False, data_dir: Path | None = Non
                              run, archive_start=cache.archive_start(), links=link_map(stations))
     black = qc.blacklisted(_read_station_qc(run, data_dir, qc.BLACKLIST.days))
     oro = _orography_sources(models, run, set(models), data_dir)
+    own = _own_height_sources(models, run, data_dir)
+    if own is not None:
+        oro = own if oro is None else pd.concat([oro, own], ignore_index=True)
     # Leads go in chunks (config.MATCH_LEAD_CHUNK), so a full 40-lead run never sits in memory at once.
     # Every input of build_pairs is per lead (case = run, lead, station, variable), so chunking does not
     # change a single pair; the QC inputs above are per run and are computed once.

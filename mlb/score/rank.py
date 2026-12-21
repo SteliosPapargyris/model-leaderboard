@@ -59,22 +59,47 @@ class LeadResult:
     models: dict[str, ModelLead]
 
 
-def eligible_models(rows: pd.DataFrame, dates_by_lead: Mapping[int, Sequence[date]], models: Iterable[str],
-                    run_hour: int, *, threshold: float = config.MODEL_RUN_AVAILABILITY) -> set[str]:
-    """Models with at least ``threshold`` of their expected (lead, date) cells present in the window.
+def model_cells(rows: pd.DataFrame, dates_by_lead: Mapping[int, Sequence[date]], models: Iterable[str],
+                run_hour: int) -> dict[str, tuple[int, int]]:
+    """(present, expected) (lead, date) cells of each model in the window, over the leads it publishes.
 
     ``rows``: DAILY_SUMS rows of one board (any region; presence is the same in every region).
     Expected cells: every window date at every lead the model publishes for ``run_hour``.
     """
     have = set(zip(rows["model"], rows["lead_h"].astype(int), rows["date"])) if len(rows) else set()
-    out = set()
+    out = {}
     for m in models:
         leads = [lead for lead in config.MODELS[m].leads_for(run_hour) if lead in dates_by_lead]
         expected = sum(len(dates_by_lead[lead]) for lead in leads)
         got = sum(1 for lead in leads for d in dates_by_lead[lead] if (m, lead, d) in have)
-        if expected and got / expected >= threshold:
-            out.add(m)
+        out[m] = (got, expected)
     return out
+
+
+def eligible_models(rows: pd.DataFrame, dates_by_lead: Mapping[int, Sequence[date]], models: Iterable[str],
+                    run_hour: int, *, threshold: float = config.MODEL_RUN_AVAILABILITY) -> set[str]:
+    """Models with at least ``threshold`` of their expected (lead, date) cells present in the window."""
+    cells = model_cells(rows, dates_by_lead, models, run_hour)
+    return {m for m, (got, expected) in cells.items() if expected and got / expected >= threshold}
+
+
+def demo_sample_at_lead(rows: pd.DataFrame, dates: Sequence[date], models: Sequence[str], *,
+                        threshold: float = config.MODEL_RUN_AVAILABILITY) -> set[str]:
+    """The models of a demo board's common sample at one lead: those with at least ``threshold`` of the run
+    dates of the best-covered model at that lead. A model with a much shorter record (an archive that keeps
+    days, not weeks) is shown on its own dates instead of cutting every model down to its few runs
+    (21 Dec 2026: on the server ICON and AICON, with 1 to 2 days of runs, left every model at 1 to 2 runs at
+    +6 h and +24 h). Per lead, so a model that publishes fewer leads, or a long lead that is still empty for
+    everyone, changes nothing elsewhere. With no rows, every model (the old rule).
+
+    ``rows``: DAILY_SUMS rows of one (param, region, run_hour, lead_h); ``dates`` the lead's window."""
+    window = set(dates)
+    r = rows.loc[rows["date"].isin(window)] if len(rows) else rows
+    count = r.groupby("model")["date"].nunique().to_dict() if len(r) else {}
+    best = max(count.values(), default=0)
+    if best == 0:
+        return set(models)
+    return {m for m in models if count.get(m, 0) >= threshold * best} | (set(models) - set(count))
 
 
 def competition_ranks(order: Sequence[str], tie_with_above: Sequence[bool]) -> list[str]:

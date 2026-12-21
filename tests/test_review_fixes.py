@@ -98,8 +98,9 @@ def test_demo_lasts_until_a_model_is_eligible():
 
 
 def test_demo_runs_count_is_the_common_sample():
-    """code/review N5: ICON missing one of two runs; every model is scored on 1 shared run, so
-    every model's 'runs' is 1 (before: IFS 2, ICON 1)."""
+    """code/review N5: the 'runs' of a model in the demo's common sample is the common sample's count.
+    21 Dec 2026: ICON with 1 of IFS's 2 runs (50% < 90%) is no longer in that sample; it is shown on its
+    own run and named in the note, and IFS keeps both runs."""
     now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
     rows = []
     for d, ms in ((date(2026, 12, 18), ["ifs025"]), (date(2026, 12, 19), ["ifs025", "icon"])):
@@ -111,7 +112,25 @@ def test_demo_runs_count_is_the_common_sample():
                                 window=config.WINDOWS[0], now=now, generated_at="x")
     assert b["demo"]
     runs = {m["model"]: m["runs"][0] for m in b["models"] if m["model"] in ("ifs025", "icon")}
-    assert runs == {"ifs025": 1, "icon": 1}
+    assert runs == {"ifs025": 2, "icon": 1}
+    assert config.MODELS["icon"].name in b["notes"][0] and "shorter record" in b["notes"][0]
+
+
+def test_demo_common_sample_when_every_model_has_the_same_record():
+    """N5 still holds inside the sample: two models with the same 2 runs, one case missing for ICON on a
+    date -> both on the same dates, 'runs' 2 each."""
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+    rows = []
+    for d in (date(2026, 12, 18), date(2026, 12, 19)):
+        for m in ("ifs025", "icon"):
+            rows.append(dict(date=d, run_hour=12, model=m, variable="t2m", region="global", lead_h=6, n=5,
+                             sum_e=0.0, sum_e2=5.0, sum_abs_e=5.0, sum_f=0.0, sum_f2=0.0, sum_o=0.0, sum_o2=0.0,
+                             sum_fo=0.0, n_large_err=0))
+    b = json_export.build_board(pd.DataFrame(rows), param="t2m", region="global", run_hour=12,
+                                window=config.WINDOWS[0], now=now, generated_at="x")
+    runs = {m["model"]: m["runs"][0] for m in b["models"] if m["model"] in ("ifs025", "icon")}
+    assert runs == {"ifs025": 2, "icon": 2}
+    assert "shorter record" not in b["notes"][0]
 
 
 def test_runs_in_window_counts_per_lead():

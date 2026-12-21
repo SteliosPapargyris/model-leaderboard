@@ -127,6 +127,11 @@ LEADS: tuple[int, ...] = tuple(range(6, 241, 6))
 # Leads matched per step in score.match.match_run, so a full 40-lead run never sits in memory at once
 # (proposal, 20 Dec 2026: the jobs run under MemoryMax=4G; see RECORD.md for the measured peaks).
 MATCH_LEAD_CHUNK: int = 4
+# match rebuilds a run in full when a model with its own orography lacks cell heights in its FC file, another run
+# of it can supply them, and more than this share of its T and Td pairs carry no_height (21 Dec 2026: before the
+# fix in score.match.borrow_orography such a run lost all its T and Td cases; S3 503s left 13 IFS and AIFS runs
+# of the back-fill so). After the rebuild the share is small, so the rule stops by itself.
+HEIGHT_GAP_REBUILD_SHARE: float = 0.5
 # At most this many unseen DWD SYNOP files (the oldest) per poll in obs.synop_dwd.poll_dwd, so a backlog drains
 # over several polls and each one saves what it did (21 Dec 2026: the server's polls ran past their 15 min limit
 # over a whole day of files and were stopped before saving anything). A live poll sees a few new files. Measured

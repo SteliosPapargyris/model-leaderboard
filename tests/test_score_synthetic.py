@@ -200,7 +200,8 @@ def test_window_rmse_recomputed_from_pairs(world, monkeypatch):
 
 def test_demo_board_common_sample_recomputed_from_pairs(world):
     """Demo boards (window holds fewer runs than its days): never ranked, a 'Demo, not ranked' note,
-    and every model at a lead scored on the run dates all present models share. Independent route:
+    and the models with at least 90% of the best model's (lead, date) cells scored at a lead on the run
+    dates they all share; a model with a shorter record on its own dates (21 Dec 2026). Independent route:
     brute force from PAIRS."""
     out = json_export.build_site(now=NOW, data_dir=world)
     manifest = json.loads((out / "manifest.json").read_text())
@@ -218,27 +219,42 @@ def test_demo_board_common_sample_recomputed_from_pairs(world):
         dates = set(aggregate.lead_window(0, lead, 30, NOW))
         in_window |= set(p.loc[(p["lead_h"] == lead) & p["run_init"].dt.date.isin(dates), "run_init"].dt.date)
     assert board["runs_in_window"] == len(in_window) < 30
+    # Per lead, from PAIRS (runs with any row, QC or not): a model is in the common sample when it has at least
+    # 90% of the run dates of the best model at that lead; else it is scored on its own dates.
+    allp = pairs.loc[(pairs["variable"] == "t2m") & (pairs["run_hour"] == 0)]
+    short_any: set[str] = set()
+    for lead in config.LEADS:
+        dates = set(aggregate.lead_window(0, lead, 30, NOW))
+        qa = allp.loc[(allp["lead_h"] == lead) & allp["run_init"].dt.date.isin(dates)]
+        cnt = qa.groupby("model")["run_init"].apply(lambda x: x.dt.date.nunique()).to_dict()
+        if cnt:
+            short_any |= {m for m, c in cnt.items() if c < config.MODEL_RUN_AVAILABILITY * max(cnt.values())}
+    assert short_any == {"aigfs"}  # AIGFS skips one date in this world
+    assert config.MODELS["aigfs"].name in board["notes"][0] and "shorter record" in board["notes"][0]
     for lead in (48, 240):
         i = board["leads"].index(lead)
         dates = set(aggregate.lead_window(0, lead, 30, NOW))
+        qa = allp.loc[(allp["lead_h"] == lead) & allp["run_init"].dt.date.isin(dates)]
+        cnt = qa.groupby("model")["run_init"].apply(lambda x: x.dt.date.nunique()).to_dict()
+        sample = {m for m, c in cnt.items() if c >= config.MODEL_RUN_AVAILABILITY * max(cnt.values())}
         q = p.loc[(p["lead_h"] == lead) & p["run_init"].dt.date.isin(dates)]
         by_model = {m: set(g["run_init"].dt.date) for m, g in q.groupby("model")}
-        common = set.intersection(*by_model.values())
-        assert common  # AIGFS skips one date, so common is smaller than the union
-        assert len(common) < len(set.union(*by_model.values()))
-        c = q.loc[q["run_init"].dt.date.isin(common)]
+        common = set.intersection(*(by_model[m] for m in by_model if m in sample))
+        assert common
         n_cases = None
         for bm in board["models"]:
-            sub = c.loc[c["model"] == bm["model"]]
             if bm["model"] not in by_model:
                 assert bm["rmse"][i] is None
                 continue
+            use = common if bm["model"] in sample else by_model[bm["model"]]
+            sub = q.loc[(q["model"] == bm["model"]) & q["run_init"].dt.date.isin(use)]
             e = sub["fc_corr"].astype(float).round(1) - sub["obs"].astype(float).round(1)
             assert bm["rmse"][i] == pytest.approx(math.sqrt((e ** 2).mean()), abs=6e-4), (bm["model"], lead)
             assert bm["ranked"] is False and bm["rank"][i] is None
             assert bm["skill_lo"][i] is None and bm["skill_hi"][i] is None  # no interval on a demo board
-            n_cases = len(sub) if n_cases is None else n_cases
-            assert len(sub) == n_cases  # homogenised: the same cases for every model
+            if bm["model"] in sample:
+                n_cases = len(sub) if n_cases is None else n_cases
+                assert len(sub) == n_cases  # homogenised: the same cases for every model of the sample
         assert board["cases"][i] == n_cases
 
 

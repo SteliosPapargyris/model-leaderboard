@@ -233,8 +233,10 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
     # about 3 days of ranked boards with no ranked model (review C2, 20 Dec 2026).
     demo = bool(config.DEMO_UNTIL_FULL_WINDOW and (runs_in < window.days or not eligible))
     if demo:
-        # no ranks; every model present at a lead joins the common sample, so all are on the same cases
+        # No ranks. At each lead the models with nearly the best record share one common sample; a model
+        # with a much shorter record is shown on its own runs (rank.demo_sample_at_lead, below).
         eligible = set(models)
+    short_record: set[str] = set()
     ranked_window = window.ranked and not demo
     act: dict[tuple[str, int], float] = {}
     if activity is not None and len(activity):
@@ -249,7 +251,11 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
     for lead in config.LEADS:
         dates = dates_by_lead[lead]
         rows = by_lead.get(lead, s.iloc[0:0] if len(s) else s)
-        res = rank.score_lead(rows, dates, models=models, eligible=eligible, ranked_window=ranked_window,
+        lead_eligible = eligible
+        if demo:
+            lead_eligible = rank.demo_sample_at_lead(rows, dates, models)
+            short_record |= set(models) - lead_eligible
+        res = rank.score_lead(rows, dates, models=models, eligible=lead_eligible, ranked_window=ranked_window,
                               metric=spec.rank_metric, has_large=spec.large_error is not None,
                               key=(param, region, run_hour, window.id, lead))
         cases.append(res.cases)
@@ -296,9 +302,14 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
         why = (f"this window holds {runs_in} of {window.days} runs" if runs_in < window.days else
                f"no model yet has {config.MODEL_RUN_AVAILABILITY:.0%} of its runs over all leads "
                "(long leads fill last)")
-        board["notes"] = [
-            f"Demo, not ranked: {why}. At each lead every model shown is scored on the cases all of them "
-            "share, so the numbers compare like with like, but they cannot rank models yet."]
+        short = [m for m in models if m in short_record]
+        note = (f"Demo, not ranked: {why}. At each lead the models with a full record are scored on the cases "
+                "they all share, so their numbers compare like with like, but they cannot rank models yet.")
+        if short:
+            names = ", ".join(config.MODELS[m].name for m in short)
+            note += (f" {names}: shorter record, so shown on their own runs (see Runs) and not comparable "
+                     "with the others.")
+        board["notes"] = [note]
     return board
 
 
