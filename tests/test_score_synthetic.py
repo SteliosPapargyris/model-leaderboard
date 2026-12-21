@@ -255,6 +255,7 @@ def test_demo_board_common_sample_recomputed_from_pairs(world):
             if bm["model"] in sample:
                 n_cases = len(sub) if n_cases is None else n_cases
                 assert len(sub) == n_cases  # homogenised: the same cases for every model of the sample
+            assert bm["in_sample"][i] is (bm["model"] in sample)  # the page's like-for-like group
         assert board["cases"][i] == n_cases
 
 
@@ -312,3 +313,27 @@ def test_rematch_is_idempotent(world):
                                   after.sort_values(list(schema.KEYS["pairs"])).reset_index(drop=True))
     # without force and with every lead final (valid time older than 5 days), nothing is redone
     assert match.match_runs([run], data_dir=world, now=NOW + timedelta(days=30)) == 0
+
+
+def test_lead_chunks_known_answers():
+    """Contiguous, near-equal, covering: 40 leads in 4 ranges of 10; 5 leads in 2 ranges of 3 and 2."""
+    leads = list(range(6, 241, 6))
+    assert json_export.lead_chunks(leads, 4) == [(6, 60), (66, 120), (126, 180), (186, 240)]
+    assert json_export.lead_chunks(leads, 1) == [(6, 240)]
+    assert json_export.lead_chunks([6, 12, 18, 24, 30], 2) == [(6, 18), (24, 30)]
+    assert json_export.lead_chunks([6, 12], 5) == [(6, 6), (12, 12)]
+
+
+def test_pairs_numbers_same_in_one_or_four_lead_ranges(world):
+    """22 Dec 2026: the export's pairs query split by lead range gives the same activity and QC counts as one
+    range per run hour and parameter (independent route: the old split), dtypes included. QC counts exactly;
+    activity to 1e-12 (DuckDB's parallel stddev sums in a different order: differences near 1e-15)."""
+    ka = ["win", "run_hour", "variable", "lead_h", "model", "region"]
+    kq = ["win", "run_hour", "variable", "region"]
+    a1, q1 = json_export.pairs_numbers(NOW, world, min_cases=2, lead_chunks_n=1)
+    a4, q4 = json_export.pairs_numbers(NOW, world, min_cases=2, lead_chunks_n=4)
+    assert len(a1) and a1["activity"].notna().any() and len(q1)
+    pd.testing.assert_frame_equal(a1.sort_values(ka).reset_index(drop=True),
+                                  a4.sort_values(ka).reset_index(drop=True), check_exact=False, rtol=1e-12)
+    pd.testing.assert_frame_equal(q1.sort_values(kq).reset_index(drop=True),
+                                  q4.sort_values(kq).reset_index(drop=True), check_exact=True)

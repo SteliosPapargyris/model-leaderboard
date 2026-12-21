@@ -1,9 +1,9 @@
 /* Weather model leaderboard: the page script.
- * Reads data/manifest.json and one board file per (parameter, region, run hour, window), the JSON
- * contract in mlb/schema.py (dossier 7 and 8.4). Draws the board table and the score-against-lead
- * small multiples (dossier 7.3, 7.4) as hand-made SVG. No libraries, no network beyond data/.
- * Data strings go into the page only as text (textContent, text nodes), never as HTML.
- * Under node, the pure helpers are exported for tests/test_site_static.py. */
+ * Reads data/manifest.json and the board files, the JSON contract in mlb/schema.py (dossier 7 and 8.4), and
+ * draws the headline cards, the board table, the error-by-day small multiples and the scorecard as plain HTML
+ * and hand-made SVG. No libraries, no network beyond data/. Data strings go into the page only as text
+ * (textContent, text nodes), never as HTML. Under node, the pure helpers are exported for
+ * tests/test_site_static.py. */
 (function () {
   'use strict';
 
@@ -11,12 +11,26 @@
   const DASH = '–';
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const METRICS = [
-    { id: 'rmse', label: 'RMSE', long: 'RMSE' },
-    { id: 'mae', label: 'MAE', long: 'MAE' },
-    { id: 'bias', label: 'Bias', long: 'Bias, forecast minus observed,' },
+    { id: 'rmse', label: 'RMSE', long: 'Typical error, RMSE' },
+    { id: 'mae', label: 'MAE', long: 'Average error, MAE' },
+    { id: 'bias', label: 'Bias', long: 'Bias, forecast minus measured' },
   ];
-  // Phase 2 parameters, shown greyed out (dossier 7.2).
-  const LATER_PARAMS = ['Precipitation, phase 2', 'Total cloud, phase 2'];
+  const SHORT = { t2m: 'Temperature', td2m: 'Dew point', wspd10: 'Wind', mslp: 'Pressure' };
+  const ICONS = {
+    t2m: 'M10 14V5a2 2 0 1 1 4 0v9a4 4 0 1 1-4 0zM12 17.5v-6',
+    td2m: 'M12 3.5c3 4.2 5.5 7.1 5.5 10.2a5.5 5.5 0 0 1-11 0c0-3.1 2.5-6 5.5-10.2z',
+    wspd10: 'M3 8.5h10.5a2.5 2.5 0 1 0-2.5-2.5M3 15.5h14.5a2.5 2.5 0 1 1-2.5 2.5M3 12h7',
+    mslp: 'M4.5 17a8.5 8.5 0 1 1 15 0M12 13.5l3.5-4',
+  };
+  const KIND = { AI: 'AI', NWP: 'Physics-based' };
+  const HORIZONS = [[24, 'Short range'], [120, 'Medium range'], [240, 'Long range']];
+  const QC_LABELS = [
+    ['availability', 'Station has under 90 % of its reports'], ['no_height', 'Station or model height unknown'],
+    ['height', 'Model terrain 500 m or more off'], ['blacklist', 'Station on the blacklist'],
+    ['supersaturation', 'Dew point above temperature'], ['spike', 'Sudden jump or stuck value'],
+    ['gross', 'Far from the median of all models'], ['range', 'Outside physical limits'],
+    ['obs_flagged', 'Flagged by the data source'],
+  ];
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
   /* ---------------------------------------------------------------- pure helpers */
@@ -93,6 +107,9 @@
 
   function leadLabel(h) { return '+' + h + ' h' + (h % 24 === 0 ? ', day ' + h / 24 : ''); }
 
+  /** "Day 3" for whole days, "+78 h" between them. */
+  function dayLabel(h) { return h % 24 === 0 ? 'Day ' + h / 24 : '+' + h + ' h'; }
+
   function rankKey(r) {
     if (r === null || r === undefined) return Infinity;
     return parseInt(r, 10) + (String(r).endsWith('=') ? 0.5 : 0);
@@ -103,6 +120,42 @@
     const key = (r) => (r.score === null || r.score === undefined ? Infinity
       : metric === 'bias' ? Math.abs(r.score) : r.score);
     return rows.slice().sort((a, b) => rankKey(a.rank) - rankKey(b.rank) || key(a) - key(b));
+  }
+
+  /** Scorecard colour class of a % difference in error against the reference: b4..b1 smaller error (blue),
+   *  n within 2 %, r1..r4 larger (red); edges 2, 5, 10, 20 %. */
+  function heatClass(d) {
+    if (d === null || d === undefined || !isFinite(d)) return 'na';
+    const a = Math.abs(d);
+    const k = a < 2 ? 0 : a < 5 ? 1 : a < 10 ? 2 : a < 20 ? 3 : 4;
+    return k === 0 ? 'n' : (d < 0 ? 'b' : 'r') + k;
+  }
+
+  /** "just now", "12 min ago", "3 h ago", "2 days ago". */
+  function ago(iso, nowMs) {
+    const min = Math.round((nowMs - Date.parse(iso)) / 60000);
+    if (!(min >= 1)) return 'just now';
+    if (min < 60) return min + ' min ago';
+    const h = Math.round(min / 60);
+    return h < 48 ? h + ' h ago' : Math.round(h / 24) + ' days ago';
+  }
+
+  /** Is the model in the board's like-for-like group at lead index i? Board files from before 22 Dec 2026
+   *  have no in_sample: then the ranked models of a ranked board, or every model of an unranked one. */
+  function inSample(b, m, i) {
+    if (Array.isArray(m.in_sample)) return !!m.in_sample[i];
+    return b.ranked ? !!m.ranked : true;
+  }
+
+  /** Models of the like-for-like group with an RMSE at lead index i, best first (rank, then RMSE). */
+  function leadersAt(b, i) {
+    const rows = [];
+    for (const m of b.models) {
+      const v = m.rmse[i];
+      if (v === null || v === undefined || !inSample(b, m, i)) continue;
+      rows.push({ id: m.model, score: v, rank: b.ranked && m.ranked ? m.rank[i] : null, skill: m.skill_pct[i] });
+    }
+    return orderRows(rows, 'rmse');
   }
 
   function parseHash(h) {
@@ -126,10 +179,13 @@
 
   function fmtDay(ymd) { return ymd ? fmtDate(new Date(ymd + 'T00:00:00Z')) : DASH; }
 
+  /** "A", "A and B", "A, B and C". */
+  function andList(a) { return a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1]; }
+
   function fmtCount(n) { return n === null || n === undefined ? DASH : Number(n).toLocaleString('en-GB'); }
 
-  const API = { niceStep, niceTicks, ySpan, fmtNum, fmtPct, fmtInterval, leadIndex, stepLead, leadLabel,
-    orderRows, parseHash, fmtRunDate, fmtUpdated };
+  const API = { niceStep, niceTicks, ySpan, fmtNum, fmtPct, fmtInterval, leadIndex, stepLead, leadLabel, dayLabel,
+    orderRows, heatClass, ago, inSample, leadersAt, andList, parseHash, fmtRunDate, fmtUpdated };
   if (typeof module === 'object' && module.exports) { module.exports = API; return; }
 
   /* ---------------------------------------------------------------- DOM helpers */
@@ -154,20 +210,31 @@
     return n;
   }
 
+  function icon(d) {
+    const s = sv('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+    s.append(sv('path', { d, fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+    return s;
+  }
+
   const $ = (id) => document.getElementById(id);
 
   /* ---------------------------------------------------------------- state */
 
   let M = null; // manifest
-  const S = { p: null, r: null, run: null, lead: null, w: null, m: 'rmse' };
+  const S = { p: null, r: null, run: null, lead: null, w: null, m: 'rmse', more: false };
   const boards = new Map();
   let token = 0;
+  let lastBoard = null;
 
   const byId = (list, id) => list.find((x) => x.id === id);
-  const model = (id) => byId(M.models, id) || { id, name: id, ic_tag: '', ic_verified: true, kind: '' };
-  const param = () => byId(M.params, S.p);
+  const model = (id) => byId(M.models, id) || { id, name: id, ic_tag: '', ic_verified: true, kind: '', producer: '' };
+  const param = (id) => byId(M.params, id || S.p);
   const windowSpec = () => byId(M.windows, S.w);
   const metricSpec = () => byId(METRICS, S.m);
+  const kindClass = (id) => (model(id).kind === 'AI' ? 'ai' : 'nwp');
+  const shortParam = (p) => SHORT[p.id] || p.label;
+  const regionLabel = () => byId(M.regions, S.r).label;
+  const refName = (b) => model(b.reference_model).name;
 
   function readState() {
     const h = parseHash(location.hash);
@@ -193,42 +260,34 @@
 
   /* ---------------------------------------------------------------- controls */
 
+  function segButtons(box, items, pick) {
+    box.replaceChildren(...items.map(([id, label, title]) =>
+      el('button', { type: 'button', 'data-id': String(id), title, onclick: () => pick(id) }, label)));
+    arrowKeys(box);
+  }
+
   function buildControls() {
-    const ps = $('param');
-    ps.replaceChildren();
-    for (const p of M.params) ps.append(el('option', { value: p.id, text: p.label }));
-    for (const t of LATER_PARAMS) ps.append(el('option', { disabled: true, text: t }));
-    ps.addEventListener('change', () => set({ p: ps.value }));
-
-    const ws = $('window');
-    ws.replaceChildren();
-    for (const w of M.windows) ws.append(el('option', { value: w.id, text: w.label + (w.ranked ? '' : ', not ranked') }));
-    ws.addEventListener('change', () => set({ w: ws.value }));
-
-    const ms = $('metric');
-    ms.replaceChildren();
-    for (const m of METRICS) ms.append(el('option', { value: m.id, text: m.label }));
-    ms.addEventListener('change', () => set({ m: ms.value }));
-
-    const rg = $('regions');
-    rg.replaceChildren();
-    for (const r of M.regions) rg.append(el('button', { type: 'button', 'data-id': r.id, title: r.rule, onclick: () => set({ r: r.id }) }, r.label));
-    arrowKeys(rg);
-
-    const run = $('run');
-    run.replaceChildren();
-    for (const h of M.run_hours) run.append(el('button', { type: 'button', 'data-id': String(h), onclick: () => set({ run: h }) }, pad2(h) + ' UTC'));
-    arrowKeys(run);
-
+    $('params').replaceChildren(...M.params.map((p) => el('button', { type: 'button', 'data-id': p.id, title: p.label,
+      onclick: () => set({ p: p.id }) }, icon(ICONS[p.id] || ICONS.t2m), shortParam(p))));
+    arrowKeys($('params'));
+    segButtons($('regions'), M.regions.map((r) => [r.id, r.label, r.rule]), (id) => set({ r: id }));
+    segButtons($('run'), M.run_hours.map((h) => [h, pad2(h) + ' UTC', 'Model runs that start at ' + pad2(h) + ' UTC']), (h) => set({ run: h }));
+    segButtons($('window'), M.windows.map((w) => [w.id, w.days + ' days', w.label + (w.ranked ? '' : ', never ranked')]), (id) => set({ w: id }));
+    segButtons($('metric'), METRICS.map((m) => [m.id, m.label, m.long]), (id) => set({ m: id }));
+    segButtons($('chips'), M.headline_leads.map((h) => [h, dayLabel(h), leadLabel(h)]), (h) => set({ lead: h }));
     $('lead-prev').addEventListener('click', () => set({ lead: stepLead(M.leads, S.lead, -1) }));
     $('lead-next').addEventListener('click', () => set({ lead: stepLead(M.leads, S.lead, 1) }));
-    const chips = $('chips');
-    chips.replaceChildren();
-    for (const h of M.headline_leads) chips.append(el('button', { type: 'button', 'data-id': String(h), 'aria-label': leadLabel(h), onclick: () => set({ lead: h }) }, 'Day ' + h / 24));
-
+    const more = $('more-opts');
+    const showOpts = (open) => { $('opts').hidden = !open; more.setAttribute('aria-expanded', String(open)); };
+    more.addEventListener('click', () => showOpts($('opts').hidden));
+    const d = M.default;
+    showOpts(S.run !== d.run_hour || S.w !== d.window || S.m !== (param().rank_metric || 'rmse'));
+    $('cols').addEventListener('click', () => { S.more = !S.more; render(); });
+    $('theme').addEventListener('click', toggleTheme);
     const st = $('stations-link');
     if (M.stations_file) st.setAttribute('href', 'data/' + M.stations_file);
     else st.hidden = true;
+    $('method-v').textContent = M.method_version;
   }
 
   /** Left and right arrows move between the buttons of a group. */
@@ -245,32 +304,50 @@
     });
   }
 
+  function toggleTheme() {
+    const root = document.documentElement;
+    const cur = root.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    root.dataset.theme = cur === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem('mlb-theme', root.dataset.theme); } catch (e) { /* private mode */ }
+  }
+
+  function press(box, id) { for (const b of box.children) b.setAttribute('aria-pressed', String(b.dataset.id === String(id))); }
+
   function syncControls() {
-    $('param').value = S.p;
-    $('window').value = S.w;
-    $('metric').value = S.m;
-    for (const b of $('regions').children) b.setAttribute('aria-pressed', String(b.dataset.id === S.r));
-    for (const b of $('run').children) b.setAttribute('aria-pressed', String(Number(b.dataset.id) === S.run));
-    for (const b of $('chips').children) b.setAttribute('aria-pressed', String(Number(b.dataset.id) === S.lead));
+    press($('params'), S.p);
+    press($('regions'), S.r);
+    press($('run'), S.run);
+    press($('window'), S.w);
+    press($('metric'), S.m);
+    press($('chips'), S.lead);
     $('lead-out').textContent = leadLabel(S.lead);
     $('lead-prev').disabled = S.lead === M.leads[0];
     $('lead-next').disabled = S.lead === M.leads[M.leads.length - 1];
-    $('lead-prev').setAttribute('aria-label', 'Lead 6 h earlier');
-    $('lead-next').setAttribute('aria-label', 'Lead 6 h later');
+    $('cols').setAttribute('aria-pressed', String(S.more));
+    $('cols').textContent = S.more ? 'Fewer columns' : 'More columns';
+    $('table').classList.toggle('more', S.more);
+  }
+
+  /* ---------------------------------------------------------------- hero and status */
+
+  function renderHero(b) {
+    $('updated').textContent = 'Live · updated ' + ago(M.generated_at, Date.now()) + ', ' + fmtUpdated(M.generated_at);
+    const ai = M.models.filter((m) => m.kind === 'AI').length;
+    const stats = [
+      [String(M.models.length), 'models: ' + ai + ' AI, ' + (M.models.length - ai) + ' physics-based'],
+      [String(M.params.length), 'weather parameters'],
+      [String(M.regions.length), 'regions: ' + M.regions.map((r) => r.label).join(', ')],
+      [b && b.first_run ? fmtDay(b.first_run) : DASH, 'first day scored'],
+    ];
+    $('stats').replaceChildren(...stats.map(([v, t]) => el('li', {}, el('b', { text: v }), el('span', { text: t }))));
   }
 
   function renderStatus() {
     const st = M.latest_runs.find((x) => parseUtc(x.run_init).getUTCHours() === S.run);
-    const parts = [];
-    if (st) {
-      const waiting = st.models_expected.filter((m) => !st.models_in.includes(m)).map((m) => model(m).name);
-      parts.push('Runs in: ' + st.models_in.length + ' of ' + st.models_expected.length + ' for ' + fmtRunDate(st.run_init) +
-        (waiting.length ? ' (waiting: ' + waiting.join(', ') + ')' : ''));
-    } else {
-      parts.push('Runs in: no ' + pad2(S.run) + ' UTC run yet');
-    }
-    parts.push('Updated ' + fmtUpdated(M.generated_at));
-    $('status').textContent = parts.join(' · ');
+    if (!st) { $('status').textContent = 'No ' + pad2(S.run) + ' UTC run yet.'; return; }
+    const waiting = st.models_expected.filter((m) => !st.models_in.includes(m)).map((m) => model(m).name);
+    $('status').textContent = 'Latest run: ' + fmtRunDate(st.run_init) + ', ' + st.models_in.length +
+      ' of ' + st.models_expected.length + ' models in' + (waiting.length ? '; waiting for ' + waiting.join(', ') : '') + '.';
   }
 
   /* ---------------------------------------------------------------- data */
@@ -281,7 +358,7 @@
     return r.json();
   }
 
-  const findBoard = () => M.boards.find((b) => b.param === S.p && b.region === S.r && b.run_hour === S.run && b.window === S.w);
+  const findBoard = (p) => M.boards.find((b) => b.param === p && b.region === S.r && b.run_hour === S.run && b.window === S.w);
 
   // A failed fetch is not cached, so the next view retries it. A 404 means the page outlived its
   // manifest (old board files are removed after the next export): fetch the manifest again and
@@ -295,153 +372,194 @@
     return boards.get(file);
   }
 
-  async function loadBoard() {
-    const e = findBoard();
+  async function loadBoard(p) {
+    const e = findBoard(p);
     if (!e) return null;
     try {
       return await fetchBoard(e.file);
     } catch (err) {
       if (!/HTTP 404$/.test(err.message)) throw err;
       M = await getJson('data/manifest.json', { cache: 'no-cache' });
-      const e2 = findBoard();
+      const e2 = findBoard(p);
       if (!e2) return null;
       return fetchBoard(e2.file);
     }
   }
 
+  /* ---------------------------------------------------------------- banner and cards */
+
+  const isRanked = (b) => b.ranked && b.models.some((m) => m.ranked);
+
+  function renderBanner(b) {
+    let head = '';
+    let text = '';
+    const tail = ' The numbers compare like with like, but small differences may not be real.';
+    if (b.demo) {
+      head = 'Preview';
+      text = (b.runs_in_window || 0) >= b.window_days
+        ? 'Long forecast days are still filling up, so the models are not ranked yet.' + tail
+        : 'This ' + b.window_days + '-day period holds ' + (b.runs_in_window || 0) + ' of ' + b.window_days +
+          ' days so far, so the models are not ranked yet.' + tail;
+    } else if (!windowSpec().ranked) {
+      head = 'Recent form';
+      text = 'The last ' + b.window_days + ' days only: too short to rank honestly, so the order is for a quick look.';
+    } else if (b.ranked && !isRanked(b)) {
+      head = 'Not ranked';
+      text = 'No model yet has 90 % of its runs in this period.';
+    }
+    $('banner').hidden = !head;
+    $('banner').replaceChildren(...(head ? [el('span', { class: 'pill warn', text: head }), el('span', { text })] : []));
+  }
+
+  function renderCards(b) {
+    const ranked = isRanked(b);
+    const tag = ranked ? 'Ranked' : b.demo ? 'Preview' : 'Not ranked';
+    const out = HORIZONS.map(([h, name]) => {
+      const i = leadIndex(b.leads, h);
+      const top = i < 0 ? [] : leadersAt(b, i);
+      const head = el('div', { class: 'top' }, el('span', { text: name + ' · ' + dayLabel(h) }), el('span', { class: 'pill', text: tag }));
+      const card = (...kids) => el('button', { type: 'button', class: 'lcard', 'aria-pressed': String(S.lead === h),
+        title: 'Show ' + dayLabel(h).toLowerCase() + ' in the table', onclick: () => set({ lead: h }) }, head, ...kids);
+      if (!top.length) return card(el('div', { class: 'who', text: 'No scores yet' }), el('div', { class: 'what', text: 'Nothing to compare at ' + dayLabel(h).toLowerCase() + ' in this period.' }));
+      const first = top[0];
+      const tied = ranked ? top.filter((r) => r.rank === '1=') : [];
+      const md = model(first.id);
+      const label = ranked ? (tied.length ? 'Shared first place' : 'Rank 1')
+        : windowSpec().ranked ? 'Lowest error so far' : 'Lowest error, last ' + b.window_days + ' days';
+      const isRef = first.id === b.reference_model;
+      const diff = isRef ? 'reference model' : first.skill === null || first.skill === undefined ? '' : fmtPct(-first.skill) + ' vs ' + refName(b);
+      const rest = top.filter((r) => r !== first && !tied.includes(r)).slice(0, 2);
+      return card(
+        el('div', { class: 'who' }, el('span', { class: 'dot ' + kindClass(first.id) }), md.name + (tied.length ? ' and ' + tied.map((r) => model(r.id).name).join(', ') : '')),
+        el('div', { class: 'what', text: label + ' · ' + (KIND[md.kind] || md.kind) + ', ' + md.producer }),
+        el('div', { class: 'num' }, el('b', { text: fmtNum(first.score, 2) + ' ' + b.unit }), el('span', { class: 'what', text: 'typical error' }),
+          diff ? el('span', { class: 'chip ' + (isRef ? 'n' : heatClass(-first.skill)), text: diff }) : null),
+        el('div', { class: 'next', text: rest.length ? 'Next: ' + rest.map((r) => model(r.id).name + ' ' + fmtNum(r.score, 2)).join(' · ') : 'No other model in the comparison' }));
+    });
+    $('cards').replaceChildren(...out);
+  }
+
   /* ---------------------------------------------------------------- board table */
 
-  function unitOf(b) { return b.unit; }
-
-  function columns(b) {
-    const p = param();
-    const cols = [{ id: S.m, head: metricSpec().label, sub: unitOf(b) }];
-    cols.push({ id: 'diff', head: (b.rank_metric || 'rmse').toUpperCase() + ' vs ' + model(b.reference_model).name, sub: '% and 95 % interval' });
-    if (S.m !== 'bias') cols.push({ id: 'bias', head: 'Bias', sub: unitOf(b) });
-    if (S.m !== 'mae') cols.push({ id: 'mae', head: 'MAE', sub: unitOf(b) });
-    if (S.m !== 'rmse') cols.push({ id: 'rmse', head: 'RMSE', sub: unitOf(b) });
-    if (p.shown.includes('activity')) cols.push({ id: 'activity', head: 'Activity', sub: 'sd f / sd o' });
-    if (p.shown.includes('large_err_share') && p.large_error !== null) {
-      cols.push({ id: 'large_err_share', head: 'Errors > ' + p.large_error + ' ' + unitOf(b), sub: 'share' });
-    }
-    cols.push({ id: 'runs', head: 'Runs', sub: 'in window' });
-    cols.push({ id: 'ic', head: 'Starts from', sub: 'analysis' });
-    return cols;
+  function metaText(md) {
+    const ic = md.ic_tag === 'own' ? 'own analysis' : md.ic_tag ? 'starts from ' + md.ic_tag + (md.ic_verified ? '' : ', unconfirmed') : '';
+    return [KIND[md.kind] || md.kind, md.producer, ic].filter(Boolean).join(' · ');
   }
 
-  function cell(col, m, i, b) {
-    const nd = { rmse: 2, mae: 2, bias: 2, activity: 2 };
-    if (col.id in nd) return el('td', { class: 'num' }, fmtNum(m[col.id][i], nd[col.id]));
-    if (col.id === 'large_err_share') {
-      const v = m.large_err_share[i];
-      return el('td', { class: 'num' }, v === null ? DASH : fmtNum(100 * v, 1) + ' %');
+  function bar(v, max, k, div) {
+    const track = el('span', { class: 'track' + (div ? ' div' : '') });
+    if (v !== null && v !== undefined && max > 0) {
+      const w = Math.min(100, 100 * Math.abs(v) / max);
+      const i = el('i', { class: k === 'ai' ? 'ai' : '' });
+      i.style.width = (div ? w / 2 : w) + '%';
+      i.style.left = div ? (v < 0 ? 50 - w / 2 : 50) + '%' : '0';
+      track.append(i);
     }
-    if (col.id === 'diff') {
-      if (m.model === b.reference_model) return el('td', { class: 'num ref' }, 'reference');
-      const s = m.skill_pct[i];
-      // skill = 100 (1 - score / ref); the difference in score is its negative, the interval flips.
-      const d = s === null ? null : -s;
-      const lo = m.skill_hi[i] === null ? null : -m.skill_hi[i];
-      const hi = m.skill_lo[i] === null ? null : -m.skill_lo[i];
-      return el('td', { class: 'num' }, fmtPct(d), el('span', { class: 'ci' }, fmtInterval(lo, hi)));
-    }
-    if (col.id === 'runs') {
-      return el('td', { class: 'num' }, m.runs[i] + '/' + b.runs_expected[i],
-        m.version_break ? el('a', { class: 'badge', href: 'methodology.html#breaks', title: 'A version change falls inside this window' }, 'new version') : null);
-    }
-    if (col.id === 'ic') {
-      const md = model(m.model);
-      return el('td', {}, md.ic_tag || DASH, md.ic_verified ? null : el('span', { class: 'muted' }, ', unconfirmed'));
-    }
-    return el('td', {}, DASH);
+    return el('div', { class: 'bar' }, track, el('b', { text: div ? signed(v, 2) : fmtNum(v, 2) }));
   }
 
-  function row(cols, m, i, b, rankText) {
-    const md = model(m.model);
-    return el('tr', {},
-      el('td', { class: 'rank' }, rankText),
-      el('th', { scope: 'row', class: 'model' }, md.name, el('span', { class: 'kind' }, md.kind)),
-      ...cols.map((c) => cell(c, m, i, b)));
-  }
-
-  function groupRow(n, text) {
-    return el('tr', { class: 'group' }, el('th', { colspan: String(n), scope: 'rowgroup' }, text));
+  function vsCell(m, b, i) {
+    if (m.model === b.reference_model) return el('td', { class: 'num' }, el('span', { class: 'ref-chip', text: 'reference' }));
+    const s = m.skill_pct[i];
+    if (s === null || s === undefined) return el('td', { class: 'num' }, DASH);
+    const d = -s;
+    // skill = 100 (1 - score / ref); the difference in score is its negative, the interval flips.
+    const iv = fmtInterval(m.skill_hi[i] === null ? null : -m.skill_hi[i], m.skill_lo[i] === null ? null : -m.skill_lo[i]);
+    return el('td', { class: 'num', title: (d < 0 ? 'Smaller' : 'Larger') + ' ' + b.rank_metric.toUpperCase() + ' than ' + refName(b) + (iv ? '; 95 % interval ' + iv : '') },
+      el('span', { class: 'chip ' + heatClass(d), text: fmtPct(d) }), iv ? el('span', { class: 'ci', text: iv }) : null);
   }
 
   function renderTable(b) {
     const i = leadIndex(b.leads, S.lead);
-    const cols = columns(b);
-    const ncol = cols.length + 2;
-    const anyRanked = b.models.some((m) => m.ranked);
-    // A 7-day window is never ranked by design; "too few runs" is only true of a ranked window
-    // (review C7). A ranked window with no model over the line says so (review C2).
-    const why = b.demo ? '; demo, not ranked'
-      : (b.ranked && anyRanked) ? '; ranked on ' + b.rank_metric.toUpperCase()
-      : !windowSpec().ranked ? '; recent form, not ranked'
-      : b.ranked ? '; not ranked: no model has 90 % of its runs in this window'
-      : '; shown, not ranked: too few runs to rank';
-    $('board-cap').textContent = param().label + ', ' + regionLabel() + ', ' + pad2(S.run) + ' UTC runs, ' +
-      leadLabel(S.lead) + ', ' + windowSpec().label + why;
+    const p = param();
+    const ranked = isRanked(b);
+    const met = S.m;
+    $('board-cap').textContent = p.label + ' · ' + dayLabel(S.lead) + (S.lead % 24 ? '' : ', ' + S.lead + ' h ahead');
+    $('board-sub').textContent = regionLabel() + ' · ' + pad2(S.run) + ' UTC runs · last ' + b.window_days + ' days · ' +
+      (ranked ? 'ranked on ' + b.rank_metric.toUpperCase() : b.demo ? 'preview, not ranked yet' : 'not ranked');
 
-    const head = el('tr', {}, el('th', { scope: 'col' }, 'Rank'), el('th', { scope: 'col' }, 'Model'),
-      ...cols.map((c) => el('th', { scope: 'col', class: c.id === 'ic' ? '' : 'num' }, c.head, el('span', { class: 'sub' }, c.sub))));
-    $('board-head').replaceChildren(head);
+    const has = (m) => m.rmse[i] !== null && m.rmse[i] !== undefined;
+    const present = b.models.filter(has);
+    const rows = (list) => orderRows(list.map((m) => ({ m, rank: ranked && m.ranked ? m.rank[i] : null, score: m[met][i] })), met).map((r) => r.m);
+    const group = rows(present.filter((m) => inSample(b, m, i)));
+    const few = rows(present.filter((m) => !inSample(b, m, i)));
+    const scale = Math.max(0, ...present.map((m) => Math.abs(m[met][i] || 0)));
+    const extra = [];
+    if (met !== 'rmse') extra.push(['rmse', 'RMSE', b.unit]);
+    if (met !== 'mae') extra.push(['mae', 'MAE', b.unit]);
+    if (p.shown.includes('activity')) extra.push(['activity', 'Activity', 'sd f / sd o']);
+    if (p.shown.includes('large_err_share') && p.large_error !== null) extra.push(['large_err_share', 'Errors > ' + p.large_error + ' ' + b.unit, 'share']);
 
-    const has = (m) => m[S.m][i] !== null || m.rmse[i] !== null;
-    const rows = b.models.map((m) => ({ m, id: m.model, rank: m.rank[i], score: m[S.m][i] }));
-    const present = rows.filter((r) => has(r.m));
-    const ranked = orderRows(present.filter((r) => r.m.ranked && r.rank !== null), S.m);
-    const below = orderRows(present.filter((r) => !(r.m.ranked && r.rank !== null)), S.m);
-    const absent = rows.filter((r) => !has(r.m));
+    const th = (t, sub, cls) => el('th', { scope: 'col', class: cls || null }, t, sub ? el('span', { class: 'ci', text: sub }) : null);
+    const head = [];
+    if (ranked) head.push(th('#'));
+    head.push(th('Model'), th(metricSpec().long, b.unit, 'num'), th('vs ' + refName(b), '% ' + b.rank_metric.toUpperCase(), 'num'));
+    if (met !== 'bias') head.push(th('Bias', b.unit, 'num opt'));
+    head.push(th('Days', 'in period', 'num opt'));
+    if (S.more) for (const [, t, u] of extra) head.push(th(t, u, 'num'));
+    $('thead').replaceChildren(el('tr', {}, ...head));
+    const ncol = head.length;
 
-    const isRanked = b.ranked && anyRanked;
-    const top = $('board-ranked');
-    top.replaceChildren(...(isRanked ? ranked : below).map((r) => row(cols, r.m, i, b, isRanked ? r.rank : DASH)));
-
-    const low = $('board-below');
-    low.replaceChildren();
-    if (isRanked && below.length) {
-      low.append(groupRow(ncol, 'Below the line: under 90 % of runs, not ranked'));
-      for (const r of below) low.append(row(cols, r.m, i, b, DASH));
-    }
-    if (absent.length) {
-      const ends = [], none = [];
-      for (const r of absent) {
-        const top = (model(r.id).max_lead_h || {})[pad2(S.run)];
-        if (top && S.lead > top) ends.push(model(r.id).name + ', which ends at +' + top + ' h');
-        else none.push(model(r.id).name);
+    const tr = (m, isFew) => {
+      const md = model(m.model);
+      const k = kindClass(m.model);
+      const tds = [];
+      if (ranked) tds.push(el('td', {}, m.rank[i] ? el('span', { class: 'rank' + (rankKey(m.rank[i]) < 2 ? ' top' : ''), text: m.rank[i] }) : DASH));
+      tds.push(el('th', { scope: 'row' }, el('span', { class: 'mname' }, el('span', { class: 'dot ' + k }), md.name,
+        isFew ? el('span', { class: 'tag', text: ranked ? 'below the line' : 'fewer days' }) : null), el('span', { class: 'mmeta', text: metaText(md) })));
+      tds.push(el('td', { class: 'barcell' }, bar(m[met][i], scale, k, met === 'bias')));
+      tds.push(vsCell(m, b, i));
+      if (met !== 'bias') tds.push(el('td', { class: 'num opt' }, signed(m.bias[i], 2)));
+      tds.push(el('td', { class: 'num opt' }, m.runs[i] + ' of ' + b.runs_expected[i],
+        m.version_break ? el('a', { class: 'ci', href: 'methodology.html#breaks', title: 'A version change falls inside this period' }, 'new version') : null));
+      if (S.more) {
+        for (const [id] of extra) {
+          const v = m[id][i];
+          tds.push(el('td', { class: 'num' }, id === 'large_err_share' ? (v === null ? DASH : fmtNum(100 * v, 1) + ' %') : fmtNum(v, 2)));
+        }
       }
-      const parts = [];
-      if (ends.length) parts.push('No forecast at ' + leadLabel(S.lead) + ': ' + ends.join('; ') + '.');
-      if (none.length) parts.push('No scored runs at ' + leadLabel(S.lead) + ' in this window: ' + none.join(', ') + '.');
-      $('absent').textContent = parts.join(' ');
-    } else {
-      $('absent').textContent = '';
+      return el('tr', { class: isFew ? 'few' : null }, ...tds);
+    };
+    const groupRow = (text) => el('tr', { class: 'group' }, el('td', { colspan: String(ncol), text }));
+    const body = [];
+    if (few.length && group.length) body.push(groupRow(ranked ? 'Ranked: scored on the same stations, days and hours' : 'Compared like with like: the same stations, days and hours'));
+    for (const m of group) body.push(tr(m, false));
+    if (few.length) {
+      body.push(groupRow(ranked ? 'Below the line: under 90 % of runs in this period, not ranked'
+        : 'Fewer days so far: each scored on its own days, not comparable with the models above'));
+      for (const m of few) body.push(tr(m, true));
     }
+    $('tbody').replaceChildren(...body);
 
-    $('cases').textContent = 'Cases: ' + fmtCount(b.cases[i]) + ' station-times at ' + leadLabel(S.lead) +
-      (isRanked ? ', the same for every ranked model' : '') + '. Runs ' + fmtDay(b.first_run) + ' to ' + fmtDay(b.last_run) +
-      '; the newest ' + b.provisional_runs[i] + ' are provisional and can still change.';
-    const qc = Object.entries(b.qc_rejected || {}).map(([k, v]) => k + ' ' + fmtCount(v));
-    $('qc').replaceChildren('Rejected by QC in the window, all leads: ' + (qc.length ? qc.join(', ') : 'none') + '. ',
-      el('a', { href: 'methodology.html#qc' }, 'QC rules'));
-    $('notes').replaceChildren(...(b.notes || []).map((t) => el('li', {}, t)));
+    const absent = b.models.filter((m) => !has(m));
+    const ends = [];
+    const none = [];
+    for (const m of absent) {
+      const top = (model(m.model).max_lead_h || {})[pad2(S.run)];
+      if (top && S.lead > top) ends.push(model(m.model).name + ' ends at day ' + Math.round(top / 24 * 10) / 10);
+      else none.push(model(m.model).name);
+    }
+    const parts = [];
+    if (ends.length) parts.push('No forecast this far ahead: ' + ends.join('; ') + '.');
+    if (none.length) parts.push('No scored days yet at ' + dayLabel(S.lead).toLowerCase() + ': ' + none.join(', ') + '.');
+    const notFc = M.models.filter((md) => !(md.params || []).includes(p.id)).map((md) => md.name);
+    if (notFc.length) parts.push(andList(notFc) + (notFc.length > 1 ? ' do' : ' does') + ' not forecast ' + p.label.toLowerCase() + '.');
+    $('absent').textContent = parts.join(' ');
+    $('cases').textContent = (group.length ? 'Every model in the comparison is scored on the same ' + fmtCount(b.cases[i]) + ' station checks at ' + dayLabel(S.lead).toLowerCase() + '. ' : '') +
+      'Runs from ' + fmtDay(b.first_run) + ' to ' + fmtDay(b.last_run) + '; the newest ' + b.provisional_runs[i] + ' days can still change as late reports come in.';
   }
-
-  function regionLabel() { return byId(M.regions, S.r).label; }
 
   /* ---------------------------------------------------------------- small multiples */
 
   // Panel size in real pixels, measured from the grid cell, so text stays at its CSS size.
-  let W = 240, H = 140;
-  const PL = 32, PR = 10, PT = 30, PB = 20;
-  let lastBoard = null;
+  let W = 260, H = 150;
+  const PL = 32, PR = 12, PT = 30, PB = 22;
 
   function measurePanels() {
     const probe = el('div', { class: 'panel' });
     $('panels').replaceChildren(probe);
-    W = Math.max(150, Math.floor(probe.clientWidth || 240));
-    H = Math.round(Math.min(170, Math.max(124, W * 0.58)));
+    W = Math.max(150, Math.floor(probe.clientWidth || 260));
+    H = Math.round(Math.min(180, Math.max(130, W * 0.6)));
   }
 
   function renderPanels(b) {
@@ -449,24 +567,33 @@
     measurePanels();
     const i = leadIndex(b.leads, S.lead);
     const metric = S.m;
-    const p = param();
-    const win = windowSpec();
     const lines = b.models.map((m) => m[metric]);
     const [y0, y1] = ySpan(lines, metric);
     const yt = niceTicks(y0, y1, 4);
     const x = (h) => PL + (W - PL - PR) * h / 240;
     const y = (v) => PT + (H - PT - PB) * (1 - (v - y0) / (y1 - y0));
+    const path = (vals) => {
+      let d = '';
+      let pen = false;
+      b.leads.forEach((h, k) => {
+        const v = vals[k];
+        if (v === null || v === undefined) { pen = false; return; }
+        d += (pen ? 'L' : 'M') + x(h).toFixed(1) + ' ' + y(Math.max(y0, Math.min(y1, v))).toFixed(1);
+        pen = true;
+      });
+      return d;
+    };
+    $('sm-cap').textContent = metricSpec().long + ' of ' + param().label.toLowerCase() + ', in ' + b.unit + ', from day 0.25 to day 10 · ' +
+      regionLabel() + ' · ' + pad2(S.run) + ' UTC runs · last ' + b.window_days + ' days. Grey lines: the other models. Dashed line: ' +
+      dayLabel(S.lead).toLowerCase() + '. Click a panel to pick a day.';
 
-    $('sm-cap').textContent = metricSpec().long + ' of ' + p.label.toLowerCase() + ', ' + b.unit +
-      ', by lead 6 to 240 h, ' + pad2(S.run) + ' UTC runs, ' + regionLabel() + ', last ' + win.label +
-      '; dashed line at the selected lead, ' + leadLabel(S.lead) + '. Click a panel to pick a lead.';
-
-    const rows = orderRows(b.models.map((m) => ({ m, rank: b.ranked && m.ranked ? m.rank[i] : null,
-      score: m[metric][i] })), metric);
+    const rows = orderRows(b.models.map((m) => ({ m, rank: inSample(b, m, i) ? 0 : 1, score: m[metric][i] })), metric);
+    const paths = new Map(b.models.map((m) => [m.model, path(m[metric])]));
     const out = [];
     for (const r of rows) {
       const m = r.m;
       const md = model(m.model);
+      const k = kindClass(m.model);
       const vals = m[metric];
       const svg = sv('svg', { viewBox: '0 0 ' + W + ' ' + H, width: W, height: H, role: 'img' });
       const t = sv('title', {});
@@ -474,42 +601,36 @@
       svg.append(t);
       for (const v of yt) {
         svg.append(sv('line', { x1: PL, x2: W - PR, y1: y(v), y2: y(v), class: v === 0 && metric === 'bias' ? 'zero' : 'grid' }));
-        const lab = sv('text', { x: PL - 4, y: y(v) + 3.5, class: 'tick', 'text-anchor': 'end' });
+        const lab = sv('text', { x: PL - 5, y: y(v) + 3.5, class: 'tick', 'text-anchor': 'end' });
         lab.textContent = fmtNum(v, Math.max(0, -Math.floor(Math.log10(niceStep(y1 - y0, 4)) + 1e-9)));
         svg.append(lab);
       }
       for (const h of [24, 120, 240]) {
-        const lab = sv('text', { x: x(h), y: H - 4, class: 'tick', 'text-anchor': h === 240 ? 'end' : 'middle' });
-        lab.textContent = h === 240 ? '240 h' : String(h);
+        const lab = sv('text', { x: x(h), y: H - 6, class: 'tick', 'text-anchor': h === 240 ? 'end' : 'middle' });
+        lab.textContent = 'day ' + h / 24;
         svg.append(lab);
       }
+      for (const [id, d] of paths) if (id !== m.model && d) svg.append(sv('path', { d, class: 'ctx' }));
       svg.append(sv('line', { x1: x(S.lead), x2: x(S.lead), y1: PT - 4, y2: H - PB, class: 'event' }));
-      let d = '';
-      let pen = false;
-      b.leads.forEach((h, k) => {
-        const v = vals[k];
-        if (v === null) { pen = false; return; }
-        d += (pen ? 'L' : 'M') + x(h).toFixed(1) + ' ' + y(Math.max(y0, Math.min(y1, v))).toFixed(1);
-        pen = true;
-      });
-      if (d) svg.append(sv('path', { d, class: 'series' }));
-      if (vals[i] !== null) svg.append(sv('circle', { cx: x(S.lead), cy: y(vals[i]), r: 3.5, class: 'dot' }));
-      const name = sv('text', { x: 8, y: 18, class: 'name' });
+      const own = paths.get(m.model);
+      if (own) svg.append(sv('path', { d: own, class: 'series ' + k }));
+      if (vals[i] !== null && vals[i] !== undefined) svg.append(sv('circle', { cx: x(S.lead), cy: y(Math.max(y0, Math.min(y1, vals[i]))), r: 4, class: 'pt ' + k }));
+      const name = sv('text', { x: 10, y: 19, class: 'name' });
       name.textContent = md.name;
-      const num = sv('text', { x: W - PR, y: 18, class: 'name val', 'text-anchor': 'end' });
+      const num = sv('text', { x: W - PR, y: 19, class: 'val', 'text-anchor': 'end' });
       num.textContent = fmtNum(vals[i], 2);
-      svg.append(name, num);
-      const hit = sv('rect', { x: PL, y: 0, width: W - PL - PR, height: H, class: 'hit' });
-      svg.append(hit);
+      svg.append(name, num, sv('rect', { x: PL, y: 0, width: W - PL - PR, height: H, class: 'hit' }));
       hover(svg, b, vals, md.name, x);
-      out.push(el('div', { class: m.ranked || !b.ranked ? 'panel' : 'panel unranked' }, svg));
+      const few = vals[i] !== null && vals[i] !== undefined && !inSample(b, m, i);
+      out.push(el('div', { class: few ? 'panel few' : 'panel' }, svg));
     }
     $('panels').replaceChildren(...out);
     // A long name on a narrow panel: shrink it until it clears the number.
     for (const svg of $('panels').querySelectorAll('svg')) {
-      const [name, num] = svg.querySelectorAll('text.name');
+      const name = svg.querySelector('text.name');
+      const num = svg.querySelector('text.val');
       let size = 13;
-      while (size > 9 && name.getComputedTextLength() > W - PR - 8 - num.getComputedTextLength() - 8) {
+      while (size > 9 && name.getComputedTextLength() > W - PR - 10 - num.getComputedTextLength() - 8) {
         size -= 0.5;
         name.style.fontSize = size + 'px';
       }
@@ -533,10 +654,66 @@
       const tw = tip.offsetWidth;
       const left = Math.min(window.innerWidth - tw - 8, Math.max(8, ev.clientX + 12));
       tip.style.left = left + window.scrollX + 'px';
-      tip.style.top = ev.clientY + window.scrollY - 34 + 'px';
+      tip.style.top = ev.clientY + window.scrollY - 36 + 'px';
     });
     svg.addEventListener('pointerleave', () => { tip.hidden = true; });
     svg.addEventListener('click', (ev) => { tip.hidden = true; set({ lead: leadAt(svg, ev, b.leads, x) }); });
+  }
+
+  /* ---------------------------------------------------------------- scorecard */
+
+  async function renderScorecard(my, b0) {
+    const list = await Promise.all(M.params.map((p) => loadBoard(p.id).catch(() => null)));
+    if (my !== token) return;
+    const days = M.headline_leads;
+    const ref = refName(b0);
+    const h1 = el('tr', {}, el('th', { rowspan: '2', scope: 'col', class: 'mcol' }, 'Model'));
+    const h2 = el('tr', {});
+    M.params.forEach((p, k) => {
+      if (k) h1.append(el('th', { class: 'gap', rowspan: '2' }));
+      h1.append(el('th', { colspan: String(days.length), scope: 'colgroup', title: p.label }, shortParam(p)));
+      for (const h of days) h2.append(el('th', { scope: 'col' }, dayLabel(h)));
+    });
+    let anyFew = false;
+    const body = M.models.map((md) => {
+      const row = el('tr', {}, el('th', { scope: 'row' }, el('span', { class: 'dot ' + kindClass(md.id) }), md.name));
+      list.forEach((b, k) => {
+        if (k) row.append(el('td', { class: 'gap' }));
+        const p = M.params[k];
+        const bm = b ? b.models.find((x) => x.model === md.id) : null;
+        const fc = (md.params || []).includes(p.id);
+        for (const h of days) {
+          if (!fc) { row.append(el('td', { class: 'na', title: md.name + ' does not forecast ' + p.label.toLowerCase() }, el('span', { text: DASH }))); continue; }
+          const i = b ? leadIndex(b.leads, h) : -1;
+          const v = bm && i >= 0 ? bm.rmse[i] : null;
+          if (v === null || v === undefined) { row.append(el('td', { class: 'na', title: md.name + ', ' + p.label + ', ' + dayLabel(h) + ': no scores' }, el('span', { text: '·' }))); continue; }
+          if (md.id === b.reference_model) { row.append(el('td', { class: 'ref', title: md.name + ' is the reference: RMSE ' + fmtNum(v, 2) + ' ' + b.unit }, el('span', { text: 'ref' }))); continue; }
+          const s = bm.skill_pct[i];
+          const d = s === null || s === undefined ? null : -s;
+          const few = !inSample(b, bm, i);
+          anyFew = anyFew || few;
+          row.append(el('td', { class: few ? 'few' : null, title: md.name + ', ' + p.label + ', ' + dayLabel(h) + ': RMSE ' + fmtNum(v, 2) + ' ' + b.unit + ', ' + fmtPct(d) + ' vs ' + ref + (few ? ', on its own fewer days' : '') },
+            el('span', { class: heatClass(d), text: d === null ? DASH : signed(d, 0) })));
+        }
+      });
+      return row;
+    });
+    $('heat').replaceChildren(el('thead', {}, h1, h2), el('tbody', {}, ...body));
+    $('sc-cap').textContent = 'Error (RMSE) against ' + ref + ', in %, at day 1, 3, 5, 7 and 10 · ' + regionLabel() + ' · ' + pad2(S.run) +
+      ' UTC runs · last ' + b0.window_days + ' days. Blue: smaller error than ' + ref + '. Red: larger.';
+    const steps = [['b4', '≤ −20', '20 % or more smaller'], ['b3', '−10', '10 to 20 % smaller'], ['b2', '−5', '5 to 10 % smaller'], ['b1', '−2', '2 to 5 % smaller'],
+      ['n', '0', 'within 2 %'], ['r1', '+2', '2 to 5 % larger'], ['r2', '+5', '5 to 10 % larger'], ['r3', '+10', '10 to 20 % larger'], ['r4', '≥ +20', '20 % or more larger']];
+    $('heat-legend').replaceChildren(el('em', { text: 'Smaller error' }), ...steps.map(([c, t, d]) => el('span', { class: c, text: t, title: 'Error ' + d + ' than ' + ref })), el('em', { text: 'Larger error' }));
+    $('heat-note').textContent = (anyFew ? 'Faded: fewer days so far, compared with ' + ref + ' on their own days only. ' : '') +
+      'A dash: the model does not forecast this. A dot: no forecast that far ahead, or no scores yet.' + (b0.demo ? ' Preview: not ranked yet.' : '');
+  }
+
+  /* ---------------------------------------------------------------- details */
+
+  function renderDetails(b) {
+    const q = b.qc_rejected || {};
+    $('qc').replaceChildren(...QC_LABELS.map(([k, t]) => el('div', { title: k }, el('span', { text: t }), el('b', { text: fmtCount(q[k] || 0) }))));
+    $('notes').replaceChildren(...(b.notes || []).map((t) => el('li', {}, t)));
   }
 
   /* ---------------------------------------------------------------- render */
@@ -548,57 +725,73 @@
     $('board-msg').textContent = '';
     let b;
     try {
-      b = await loadBoard();
+      b = await loadBoard(S.p);
     } catch (err) {
       if (my === token) showEmpty('Could not load this board: ' + err.message);
       return;
     }
     if (my !== token) return;
-    if (!b) { showEmpty('No board yet for this choice.'); return; }
-    $('board-wrap').hidden = false;
-    renderDemo(b);
+    renderHero(b);
+    if (!b) { showEmpty('No scores yet for this choice.'); return; }
+    for (const id of ['board', 'leaders', 'growth', 'scorecard']) $(id).hidden = false;
+    renderBanner(b);
+    renderCards(b);
     renderTable(b);
     renderPanels(b);
-  }
-
-  /** Demo banner: shown while the window holds fewer runs than it should (board.demo, set by the export). */
-  function renderDemo(b) {
-    const d = $('demo');
-    d.hidden = !b.demo;
-    const full = (b.runs_in_window || 0) >= b.window_days;
-    d.textContent = !b.demo ? '' : (full
-      ? 'Demo, not ranked: the window is full at the short leads, but no model yet has 90 % of its runs over all leads (the long leads fill last).'
-      : 'Demo, not ranked: this window holds ' + (b.runs_in_window || 0) + ' of ' + b.window_days + ' runs, too few to rank honestly.') +
-      (b.demo ? ' The numbers show that the pipeline works, not which model is better.' : '');
+    renderDetails(b);
+    return renderScorecard(my, b);
   }
 
   function showEmpty(text) {
-    $('demo').hidden = true;
+    $('banner').hidden = true;
     $('board-msg').textContent = text;
-    $('board-wrap').hidden = true;
+    for (const id of ['board', 'leaders', 'growth', 'scorecard']) $(id).hidden = true;
     lastBoard = null;
-    $('panels').replaceChildren();
-    $('sm-cap').textContent = '';
-    for (const id of ['cases', 'qc', 'notes', 'absent']) $(id).replaceChildren();
+    for (const id of ['qc', 'notes', 'absent', 'cases']) $(id).replaceChildren();
+  }
+
+  // The menu and skip links point at sections (#board, #scorecard). The address hash holds the filters, so
+  // these links scroll and keep the hash; following the hash would reset every filter to its default.
+  function jump(id, smooth) {
+    const t = id && document.getElementById(id);
+    if (!t || t.hidden) return false;
+    const bar = document.querySelector('.filters');
+    const off = bar && getComputedStyle(bar).position === 'sticky' ? bar.offsetHeight : 0;
+    const calm = !smooth || matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: t.getBoundingClientRect().top + window.scrollY - off - 12, behavior: calm ? 'auto' : 'smooth' });
+    if (!t.hasAttribute('tabindex')) t.setAttribute('tabindex', '-1');
+    t.focus({ preventScroll: true });
+    return true;
   }
 
   async function init() {
+    const first = location.hash.slice(1);
+    const section = first && !first.includes('=') ? first : '';
     try {
       M = await getJson('data/manifest.json', { cache: 'no-cache' });
     } catch (err) {
-      $('status').textContent = 'Could not load the data: ' + err.message;
+      $('updated').textContent = 'Could not load the data: ' + err.message;
       return;
     }
     readState();
     buildControls();
     writeState();
-    window.addEventListener('hashchange', () => { readState(); render(); });
+    window.addEventListener('hashchange', () => {
+      if (!location.hash.includes('=')) { if (jump(location.hash.slice(1), true)) writeState(); return; }
+      readState();
+      render();
+    });
+    document.addEventListener('click', (e) => {
+      const a = e.target.closest && e.target.closest('a[href^="#"]');
+      if (a && jump(a.getAttribute('href').slice(1), true)) e.preventDefault();
+    });
     let rt = 0;
     window.addEventListener('resize', () => {
       clearTimeout(rt);
-      rt = setTimeout(() => { if (lastBoard && !$('board-wrap').hidden) renderPanels(lastBoard); }, 150);
+      rt = setTimeout(() => { if (lastBoard && !$('growth').hidden) renderPanels(lastBoard); }, 150);
     });
-    render();
+    await render();
+    if (section) jump(section, false);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

@@ -148,6 +148,10 @@ DUCKDB_THREADS: int = 2
 # DuckDB's spill on the 20 GB volume may not pass this (21 Dec 2026: one query spilled 12 GiB, the space it was
 # allowed, and failed); past it the export fails and the volume stays free for the other jobs.
 DUCKDB_MAX_TEMP: str = "4GiB"
+#: The export's pairs query runs in this many lead ranges per run hour and parameter. 22 Dec 2026: with the
+#: 30-day window full, one range per (run hour, parameter) spilled just over DUCKDB_MAX_TEMP on the server and
+#: about half the score runs from 21 Dec 16:30 CET failed. Every grouping holds lead_h, so the ranges are disjoint.
+EXPORT_LEAD_CHUNKS: int = 4
 #: Headline columns: day 1, 3, 5, 7 and 10 (dossier 6.3, 7.2).
 HEADLINE_LEADS: tuple[int, ...] = (24, 72, 120, 168, 240)
 #: A lead L of a run started at t is scored at t + L + SCORE_DELAY_H (dossier 5.6, obs recommendation).

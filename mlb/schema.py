@@ -512,6 +512,7 @@ class BoardModel(TypedDict):
     activity: list[float | None]  # median over stations of sd(f) / sd(o) (dossier 6.9)
     large_err_share: list[float | None]  # share of cases with |e| > large_error, 0..1
     runs: list[int]               # runs of this model that entered each lead
+    in_sample: list[bool]         # scored on the lead's common sample (like-for-like group); False: own runs
 
 
 class Board(TypedDict):
@@ -561,11 +562,13 @@ BOARD_EXAMPLE: Board = {
         {"model": "ifs025", "ranked": True, "version_break": False, "rank": ["1", "1", "1"],
          "rmse": [1.234, 1.301, 1.402], "mae": [0.951, 1.002, 1.088], "bias": [-0.12, -0.08, 0.05],
          "skill_pct": [None, None, None], "skill_lo": [None, None, None], "skill_hi": [None, None, None],
-         "activity": [0.97, 0.96, 0.96], "large_err_share": [0.004, 0.005, 0.007], "runs": [30, 30, 30]},
+         "activity": [0.97, 0.96, 0.96], "large_err_share": [0.004, 0.005, 0.007], "runs": [30, 30, 30],
+         "in_sample": [True, True, True]},
         {"model": "aigfs", "ranked": False, "version_break": False, "rank": [None, None, None],
          "rmse": [1.402, 1.455, 1.398], "mae": [1.101, 1.143, 1.096], "bias": [0.31, 0.28, 0.22],
          "skill_pct": [-13.6, -11.8, 0.3], "skill_lo": [-18.0, -16.1, -3.9], "skill_hi": [-9.4, -7.7, 4.4],
-         "activity": [0.88, 0.87, 0.87], "large_err_share": [0.009, 0.010, 0.008], "runs": [21, 21, 21]},
+         "activity": [0.88, 0.87, 0.87], "large_err_share": [0.009, 0.010, 0.008], "runs": [21, 21, 21],
+         "in_sample": [False, False, False]},
     ],
 }
 
@@ -601,7 +604,7 @@ _BOARD_OPTIONAL = ("notes", "demo", "runs_in_window")
 _BOARD_KEYS = tuple(k for k in Board.__annotations__ if k not in _BOARD_OPTIONAL)
 _BOARD_MODEL_KEYS = tuple(BoardModel.__annotations__)
 _PER_LEAD_BOARD = ("cases", "runs_expected", "provisional_runs")
-_PER_LEAD_MODEL = ("rank", *BOARD_METRICS, "runs")
+_PER_LEAD_MODEL = ("rank", *BOARD_METRICS, "runs", "in_sample")
 
 
 def _need_keys(obj: Mapping[str, Any], keys: Iterable[str], where: str) -> None:

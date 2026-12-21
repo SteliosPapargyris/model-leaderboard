@@ -96,6 +96,8 @@ def test_board_ranks_ties_and_below_the_line(site):
     assert aggregate.lead_window(0, 72, 30, NOW)[-1] == date(2026, 8, 17)
     assert by["aigfs"]["ranked"] is False and by["aigfs"]["rank"][i] is None
     assert by["aigfs"]["runs"][i] == 21 and by["aigfs"]["rmse"][i] is not None
+    # the like-for-like group of a ranked board is its ranked models: AIGFS (below the line) is out
+    assert {m for m, v in by.items() if v["in_sample"][i]} == set(by) - {"aigfs"}
     # everyone else ranked; AIFS (0.90) first, GDPS (1.40) last, as built
     ranked = {m: v for m, v in by.items() if v["ranked"]}
     assert set(ranked) == set(by) - {"aigfs"}

@@ -31,7 +31,7 @@ from mlb import config, schema  # noqa: E402
 
 SITE = ROOT / "site"
 FIXTURES = SITE / "fixtures"
-PAGE_FILES = ("index.html", "app.js", "style.css", "methodology.html")
+PAGE_FILES = ("index.html", "app.js", "style.css", "methodology.html", "favicon.svg")
 SYNTHETIC_NOTE = "Development fixture: every number on this board is synthetic, not a result."
 GENERATED_AT = datetime(2026, 12, 20, 9, 14, tzinfo=timezone.utc)
 
@@ -136,6 +136,7 @@ def _board(param: str, region: str, run_hour: int, window: config.WindowSpec) ->
             "activity": [_r(v, dec["activity"]) for v in r["activity"]],
             "large_err_share": [_r(v, dec["large_err_share"]) for v in r["share"]],
             "runs": [int(r["runs"]) if r["avail"][i] else 0 for i in range(len(leads))],
+            "in_sample": [bool(r["avail"][i] and (ranked or not window.ranked)) for i in range(len(leads))],
         })
     n_st = _REGION_STATIONS[region]
     cases = [int(n_st * runs_exp * (0.93 - 0.02 * xi)) for xi in x]
@@ -339,6 +340,57 @@ process.stdout.write(JSON.stringify(out));
     assert out["updated"] == "20 Dec 2026, 09:14 UTC"
 
 
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_app_js_redesign_known_answers() -> None:
+    """Helpers of the 22 Dec 2026 page (scorecard colours, "x ago", the like-for-like group, cards), by hand."""
+    script = r"""
+const A = require(process.argv[1]);
+const now = Date.parse('2026-12-21T19:44:00Z');
+const legacyRanked = { ranked: true, models: [
+  { model: 'a', ranked: true, rank: ['1'], rmse: [1.2], skill_pct: [3] },
+  { model: 'b', ranked: false, rank: [null], rmse: [1.0], skill_pct: [9] }] };
+const demo = { ranked: false, models: [
+  { model: 'x', ranked: false, rank: [null], rmse: [2.0], skill_pct: [5], in_sample: [true] },
+  { model: 'y', ranked: false, rank: [null], rmse: [1.5], skill_pct: [10], in_sample: [true] },
+  { model: 'z', ranked: false, rank: [null], rmse: [1.0], skill_pct: [20], in_sample: [false] },
+  { model: 'w', ranked: false, rank: [null], rmse: [null], skill_pct: [null], in_sample: [false] }] };
+const ranked = { ranked: true, models: [
+  { model: 'p', ranked: true, rank: ['3'], rmse: [1.1], skill_pct: [0], in_sample: [true] },
+  { model: 'q', ranked: true, rank: ['1='], rmse: [1.31], skill_pct: [0], in_sample: [true] },
+  { model: 'r', ranked: true, rank: ['1'], rmse: [1.3], skill_pct: [0], in_sample: [true] }] };
+process.stdout.write(JSON.stringify({
+  heat: [null, NaN, 0, 1.99, 2, -2, -4.99, -5, 9.9, -14, 19.99, 20, -25].map(A.heatClass),
+  ago: ['2026-12-21T19:44:00Z', '2026-12-21T19:32:00Z', '2026-12-21T15:44:00Z', '2026-12-19T20:44:00Z',
+        '2026-12-18T19:44:00Z'].map((t) => A.ago(t, now)),
+  day: [24, 78, 240].map(A.dayLabel),
+  and: [[], ['A'], ['A', 'B'], ['A', 'B', 'C']].map(A.andList),
+  legacy: legacyRanked.models.map((m) => A.inSample(legacyRanked, m, 0)),
+  legacyDemo: A.inSample({ ranked: false }, { model: 'c', ranked: false }, 0),
+  explicit: demo.models.map((m) => A.inSample(demo, m, 0)),
+  leadersDemo: A.leadersAt(demo, 0).map((r) => r.id),
+  leadersRanked: A.leadersAt(ranked, 0).map((r) => r.id + ':' + r.rank),
+  leadersLegacy: A.leadersAt(legacyRanked, 0).map((r) => r.id),
+}));
+"""
+    res = subprocess.run([NODE, "-e", script, str(SITE / "app.js")], check=True, capture_output=True, text=True)
+    out = json.loads(res.stdout)
+    # bins on |difference| in %: under 2 neutral, then 2 to 5, 5 to 10, 10 to 20, 20 and more; blue smaller, red larger
+    assert out["heat"] == ["na", "na", "n", "n", "r1", "b1", "b1", "b2", "r2", "b3", "r3", "r4", "b4"]
+    # 0 min, 12 min, 4 h, 47 h, 72 h = 3 days
+    assert out["ago"] == ["just now", "12 min ago", "4 h ago", "47 h ago", "3 days ago"]
+    assert out["day"] == ["Day 1", "+78 h", "Day 10"]
+    assert out["and"] == ["", "A", "A and B", "A, B and C"]
+    # boards from before in_sample: the ranked models of a ranked board, every model of an unranked one
+    assert out["legacy"] == [True, False]
+    assert out["legacyDemo"] is True
+    assert out["explicit"] == [True, True, False, False]
+    # z has the smallest RMSE but is not in the like-for-like group; w has no score
+    assert out["leadersDemo"] == ["y", "x"]
+    # a ranked board orders by rank, "1" before "1=" before "3", whatever the RMSE
+    assert out["leadersRanked"] == ["r:1", "q:1=", "p:3"]
+    assert out["leadersLegacy"] == ["a"]
+
+
 def test_page_budgets_and_rules() -> None:
     """Dossier 8.4 budgets (HTML and CSS 30 KB, script 40 KB); no external scripts; no HTML injection."""
     sizes = {f: (SITE / f).stat().st_size for f in PAGE_FILES}
@@ -426,7 +478,7 @@ def test_served_files_answer_200(tmp_path: Path) -> None:
             if code != "200":
                 bad[p] = code
         assert not bad, bad
-        assert len(paths) == 4 + 2 + 48
+        assert len(paths) == len(PAGE_FILES) + 2 + 48
     finally:
         proc.terminate()
         proc.wait(timeout=5)

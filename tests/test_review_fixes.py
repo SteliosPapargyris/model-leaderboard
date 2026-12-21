@@ -321,6 +321,9 @@ def test_demo_sample_keeps_a_model_a_few_days_short():
     i = b["leads"].index(72)
     runs = {m["model"]: m["runs"][i] for m in b["models"] if m["model"] in have}
     assert runs == {"gfs025": 20, "ifs025": 20, "aifs_single": 20, "icon": 2}
+    flags = {m["model"]: m["in_sample"][i] for m in b["models"] if m["model"] in have}
+    assert flags == {"gfs025": True, "ifs025": True, "aifs_single": True, "icon": False}
+    assert not any(m["in_sample"][b["leads"].index(24)] for m in b["models"])  # no rows at +24 h
     note = b["notes"][0]
     assert config.MODELS["icon"].name in note and config.MODELS["ifs025"].name not in note
     assert config.MODELS["aifs_single"].name not in note

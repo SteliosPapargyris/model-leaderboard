@@ -50,6 +50,7 @@ class ModelLead:
     skill_hi: float | None = None
     n: int = 0
     dates: list[date] = field(default_factory=list)
+    in_sample: bool = False  # scored on the lead's common sample (the board's like-for-like group)
 
 
 @dataclass
@@ -184,6 +185,7 @@ def score_lead(rows: pd.DataFrame, dates: Sequence[date], *, models: Sequence[st
         s = frames[m].sums(use)
         res = out[m]
         res.runs, res.n, res.dates = len(own), int(s["n"]), list(use)
+        res.in_sample = bool(m in ranked and common)
         summary = metrics.summarise(s, has_large=has_large)
         res.rmse, res.mae, res.bias, res.large_err_share = (
             summary["rmse"], summary["mae"], summary["bias"], summary["large_err_share"])

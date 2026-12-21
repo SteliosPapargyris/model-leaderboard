@@ -5,15 +5,26 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Methodology - Weather model leaderboard</title>
 <meta name="description" content="How the weather model leaderboard scores forecasts against station observations: truth sources, matching, height correction, quality control, windows, intervals, ties and data credits.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
+<script>try { var t = localStorage.getItem('mlb-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}</script>
 </head>
 <body>
-<header class="top">
-  <h1>How the scores are made</h1>
-  <p class="lede">Method version 1. <a href="index.html">Back to the leaderboard</a></p>
+<header class="topbar">
+  <div class="wrap topbar-in">
+    <a class="brand" href="index.html"><img src="favicon.svg" alt="" width="28" height="28"><span>Weather Model Leaderboard</span></a>
+    <nav class="topnav" aria-label="Pages">
+      <a href="index.html">Leaderboard</a>
+      <a href="index.html#scorecard">Scorecard</a>
+      <a href="methodology.html" aria-current="page">Methodology</a>
+      <a href="#credits">Data credits</a>
+    </nav>
+  </div>
 </header>
 
-<main class="doc">
+<main class="doc wrap">
+  <p class="eyebrow">Method version 1</p>
+  <h1>How the scores are made</h1>
   <p>Every model is scored the same way on the same cases: nearest native grid point, WMO lead times, one shared quality control, one common sample of cases, 30-day windows with bootstrap intervals. RMSE is never shown alone.</p>
   <p>The method is based on WMO-No. 485, Appendix 2.2.33.</p>
 
@@ -86,6 +97,7 @@
     <li><strong>A case counts only if every ranked model on the board has it:</strong> the same station, run, valid time and lead. This is what WMO calls the smallest common denominator. Each board prints its number of cases.</li>
     <li><strong>Below the line:</strong> a model with under 90 % of the expected runs in the window is listed but not ranked, so one missing feed does not shrink every board.</li>
     <li><strong>New models</strong> join the ranking once they have a full window.</li>
+    <li><strong>While a board is a preview,</strong> its window not yet full and nothing ranked: at each lead, the common sample holds every model with at least half the run dates of the model with the most. A model with fewer is shown apart, scored on its own runs, and is not compared with the others.</li>
   </ul>
 
   <h2 id="windows">Leads, runs and windows</h2>
@@ -207,13 +219,23 @@
   <table>
     <thead><tr><th scope="col">Method version</th><th scope="col">Change</th></tr></thead>
     <tbody>
-      <tr><td>1</td><td>First version: the method described on this page. Not yet live.</td></tr>
+      <tr><td>1</td><td>First version: the method described on this page.</td></tr>
     </tbody>
   </table>
 </main>
 
 <footer class="foot">
-  <nav aria-label="More"><a href="index.html">Leaderboard</a> &#183; <a href="#credits">Data credits</a></nav>
+  <div class="wrap foot-in">
+    <div>
+      <p class="foot-brand"><img src="favicon.svg" alt="" width="22" height="22"> Weather Model Leaderboard</p>
+      <p>An independent, non-commercial comparison of weather models against station observations. Method version 1.</p>
+    </div>
+    <nav aria-label="More">
+      <a href="index.html">Leaderboard</a>
+      <a href="#changelog">Changelog</a>
+      <a href="#credits">Data credits</a>
+    </nav>
+  </div>
 </footer>
 </body>
 </html>
