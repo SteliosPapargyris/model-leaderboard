@@ -714,16 +714,8 @@ RAIN_CONSISTENCY_SHARE = 0.25
 #: 0 to 3.3 mm in every model; on 20 Dec Billund's 24 h total, 1.5 mm, equalled the sum of its eight 3 h
 #: totals (RECORD.md, 23 Dec 2026).
 RAIN_CODE_VALUES_MM: tuple[float, ...] = (999.9,)
-#: Dry report contradicted: a total of 0 mm where at least RAIN_DRY_MIN_NEIGHBOURS other stations within
-#: RAIN_DRY_KM have usable totals, all of at least RAIN_DRY_WET_MM, and every model forecasts at least that
-#: much for the case. Tivat sent 0.0 mm for the 24 h to 20 Dec 2026 06 UTC while its 5 neighbours within 50 km
-#: had 8.1 to 41.7 mm (the only such case of 2,271 stations), and 0.0 mm for the 24 h to 22 Dec while 4
-#: neighbours had 29.2 to 71.7 mm and the models 62 to 204 mm (RECORD.md, 23 Dec 2026).
-RAIN_DRY_KM = 50.0
-RAIN_DRY_MIN_NEIGHBOURS = 2
-RAIN_DRY_WET_MM = 5.0
 #: Stored with each rain pairs file: a change makes rain-score redo every run of its window.
-RAIN_QC_VERSION = "rain checks, 23 Dec 2026: code values; dry reports contradicted"
+RAIN_QC_VERSION = "rain checks, 23 Dec 2026: code values; shorter totals are a floor"
 RAIN_SUPPORT_MM = 100.0
 RAIN_SUPPORT_KM = 150.0
 RAIN_SUPPORT_SHARE = 0.1

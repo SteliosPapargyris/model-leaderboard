@@ -12,14 +12,17 @@ not used. Three checks, each counted on the board:
 - gross: a total outside 0 <= x < 1000 mm [method-23] (Singapore Changi sent 1,469.9 mm as its 24 h total
   six times on 19 and 20 Dec 2026, a fill value);
 - inconsistent: the station's own reports give two complete totals for the window (24 h, 2 x 12 h,
-  4 x 6 h) that differ by more than max(RAIN_CONSISTENCY_MM, RAIN_CONSISTENCY_SHARE of the larger);
+  4 x 6 h) that differ by more than max(RAIN_CONSISTENCY_MM, RAIN_CONSISTENCY_SHARE of the larger); or
+  its total is smaller, by more than that, than the sum of its own shorter totals of one length (1, 3, 6
+  or 12 h, complete or not) inside the window, which can only be a floor. Tivat sent 0.0 mm for the 24 h
+  to 20 Dec 2026 06 UTC in the same report as 17.0 mm for the 12 h before, and 0.0 mm for the 24 h to
+  22 Dec after 17 mm in the 6 h to 21 Dec 12 UTC (local archive and the SYNOP text from Ogimet, RECORD.md
+  23 Dec 2026);
 - unsupported: a total of at least RAIN_SUPPORT_MM that no station within RAIN_SUPPORT_KM and no model
   forecast for the case reaches a tenth of (RAIN_SUPPORT_SHARE). Samarkand sent 690 mm in the 12 h to
   20 Dec 2026 06 UTC after 0 mm in the 12 h before (local archive, 22 Dec 2026). The rule follows the
   dossier's gross departure check (6.4 step 4), turned around so that one model that comes close keeps
-  the value: a total no model and no neighbour comes near is taken as an error, not as a miss;
-- contradicted: a total of 0 mm where at least RAIN_DRY_MIN_NEIGHBOURS stations within RAIN_DRY_KM all have
-  RAIN_DRY_WET_MM or more and so does every model's forecast (config.RAIN_DRY_KM: Tivat, 20 and 22 Dec 2026).
+  the value: a total no model and no neighbour comes near is taken as an error, not as a miss.
 
 The gross check also fails a total of exactly a code value (config.RAIN_CODE_VALUES_MM: 999.9 mm from
 Billund and Aarhus, 21 and 22 Dec 2026). Only totals that pass gross and inconsistent count as neighbours.
@@ -62,11 +65,14 @@ log = logging.getLogger("mlb.score.rain")
 #: How the truth was built, in order of preference.
 TRUTH_HOW = ("24h", "2x12h", "4x6h")
 #: PAIRS_RAIN.qc bits; 0 means the case is used.
-RAIN_QC = {"gross": 1, "inconsistent": 2, "unsupported": 4, "contradicted": 8}
+RAIN_QC = {"gross": 1, "inconsistent": 2, "unsupported": 4}
 SUSPECT = schema.OBS_FLAGS["source_suspect"]
 EPS = 1e-6
-#: Below this a total is 0 mm (SYNOP totals come in tenths of a mm; a trace is stored as 0).
-DRY_MM = 0.05
+#: Half the 0.1 mm step of SYNOP totals: a total within this of a code value is that code value.
+HALF_STEP_MM = 0.05
+#: Report lengths read: those that tile the 24 h (stored SYNOP periods, local archive 16 to 20 Dec 2026:
+#: 1, 3, 6, 12 and 24 h). 24, 12 and 6 h build the truth; all of them give floors.
+PERIODS_H = (1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 24.0)
 #: Parquet schema metadata key of the rain QC version a pairs file was made with.
 QC_META = b"mlb_rain_qc"
 
@@ -95,9 +101,9 @@ RAIN_SUMS = pa.schema([
 
 
 def read_precip_obs(first: datetime, last: datetime, data_dir: Path | None = None) -> pd.DataFrame:
-    """SYNOP precipitation rows (6, 12 and 24 h) with obs_time in [first, last], not marked suspect."""
+    """SYNOP precipitation rows (PERIODS_H) with obs_time in [first, last], not marked suspect."""
     p = io.read_obs(first, last + timedelta(seconds=1), data_dir, variables=["precip"])
-    keep = ((p["source"] == "SYNOP") & p["period_h"].isin([6.0, 12.0, 24.0])
+    keep = ((p["source"] == "SYNOP") & p["period_h"].isin(list(PERIODS_H))
             & ((p["flags"].astype("int64") & SUSPECT) == 0) & np.isfinite(p["value"].astype("float64")))
     out = p.loc[keep, ["station_id", "obs_time", "period_h", "value"]].reset_index(drop=True)
     out["obs_time"] = pd.to_datetime(out["obs_time"], utc=True)
@@ -105,22 +111,20 @@ def read_precip_obs(first: datetime, last: datetime, data_dir: Path | None = Non
 
 
 def rain_truth(obs: pd.DataFrame, ends: Iterable[datetime], stations: pd.DataFrame | None = None) -> pd.DataFrame:
-    """station_id, valid_time, obs (mm), truth, qc, nb_max, nb_wet_min, nb_wet_n: the 24 h total ending at each
-    of ``ends`` (06 UTC times; module docstring), one row per station and window. ``obs``: rows from
-    read_precip_obs. qc carries the gross and inconsistent bits (RAIN_QC). From the usable totals of other
-    stations in the same window (_neighbour_stats; NaN and 0 without ``stations``): nb_max, the largest within
-    RAIN_SUPPORT_KM, for totals of at least RAIN_SUPPORT_MM; nb_wet_min and nb_wet_n, the smallest and how
-    many within RAIN_DRY_KM, for totals of 0 mm.
+    """station_id, valid_time, obs (mm), truth, qc, nb_max: the 24 h total ending at each of ``ends`` (06 UTC
+    times; module docstring), one row per station and window. ``obs``: rows from read_precip_obs. qc carries
+    the gross and inconsistent bits (RAIN_QC); nb_max is the largest total of another usable station within
+    RAIN_SUPPORT_KM in the same window (NaN if none or no ``stations``), filled only for totals of at least
+    RAIN_SUPPORT_MM.
 
     A report of period P at time t belongs to the window ending at the next 06 UTC when that end is a whole
     number of periods after t (6 h: 12, 18, 00 and 06 UTC; 12 h: 18 and 06 UTC; 24 h: 06 UTC). A window is
     built from one period length only, and only when all 24 / P parts are there."""
-    cols = ["station_id", "valid_time", "obs", "truth", "qc", "nb_max", "nb_wet_min", "nb_wet_n"]
+    cols = ["station_id", "valid_time", "obs", "truth", "qc", "nb_max"]
     want = pd.DatetimeIndex(sorted({pd.Timestamp(e).tz_convert("UTC") for e in ends}))
     empty = pd.DataFrame({"station_id": pd.Series(dtype="object"), "valid_time": pd.Series(dtype="datetime64[ns, UTC]"),
                           "obs": pd.Series(dtype="float64"), "truth": pd.Series(dtype="object"),
-                          "qc": pd.Series(dtype="int8"), "nb_max": pd.Series(dtype="float64"),
-                          "nb_wet_min": pd.Series(dtype="float64"), "nb_wet_n": pd.Series(dtype="int64")})
+                          "qc": pd.Series(dtype="int8"), "nb_max": pd.Series(dtype="float64")})
     if not len(obs) or not len(want):
         return empty
     o = obs.drop_duplicates(subset=["station_id", "obs_time", "period_h"], keep="first")
@@ -142,30 +146,35 @@ def rain_truth(obs: pd.DataFrame, ends: Iterable[datetime], stations: pd.DataFra
     hi, lo = allb.max(axis=1), allb.min(axis=1)
     tol = np.maximum(config.RAIN_CONSISTENCY_MM, config.RAIN_CONSISTENCY_SHARE * hi)
     inconsistent = (allb.notna().sum(axis=1) > 1) & ((hi - lo) > tol + EPS)
+    # Floors: per report length, the sum of the reports there are (they never overlap); a total may not be
+    # smaller than any of them by more than the tolerance.
+    floor = (o.loc[o["per"] < 24.0].groupby(["station_id", "end", "per"])["value"].sum()
+             .groupby(level=["station_id", "end"]).max().reindex(allb.index))
+    ftol = np.maximum(config.RAIN_CONSISTENCY_MM, config.RAIN_CONSISTENCY_SHARE * floor)
+    below = (floor - first) > ftol + EPS
+    inconsistent = inconsistent | below.fillna(False).astype(bool)
     code = np.zeros(len(first), dtype=bool)
     for v in config.RAIN_CODE_VALUES_MM:
-        code |= np.abs(first.to_numpy(dtype="float64") - v) < DRY_MM
+        code |= np.abs(first.to_numpy(dtype="float64") - v) < HALF_STEP_MM
     gross = ~((first >= 0) & (first < config.RAIN_MAX_MM)) | code
     out = pd.DataFrame({"obs": first, "truth": how,
                         "qc": (gross * RAIN_QC["gross"] + inconsistent * RAIN_QC["inconsistent"]).astype("int8")})
     out = out.reset_index().rename(columns={"end": "valid_time"})
-    out["nb_max"], out["nb_wet_min"], out["nb_wet_n"] = np.nan, np.nan, 0
+    out["nb_max"] = np.nan
     if stations is not None and len(stations):
-        out["nb_max"], out["nb_wet_min"], out["nb_wet_n"] = _neighbour_stats(out, stations)
+        out["nb_max"] = _neighbour_max(out, stations)
     n_g, n_i = int((out["qc"] & RAIN_QC["gross"] > 0).sum()), int((out["qc"] & RAIN_QC["inconsistent"] > 0).sum())
     if n_g or n_i:
         log.info("rain truth: %d of %d station windows fail the gross check (%d of them a code value), %d are "
-                 "inconsistent", n_g, len(out), int(code.sum()), n_i)
+                 "inconsistent (%d below their own shorter totals)", n_g, len(out), int(code.sum()), n_i,
+                 int(below.fillna(False).sum()))
     return out[cols].sort_values(["valid_time", "station_id"]).reset_index(drop=True)
 
 
-def _neighbour_stats(truth: pd.DataFrame, stations: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """nb_max, nb_wet_min, nb_wet_n of rain_truth, from the totals of other stations in the same window that
-    pass gross and inconsistent: the largest within RAIN_SUPPORT_KM for totals of at least RAIN_SUPPORT_MM
-    (NaN otherwise or if none); the smallest and how many within RAIN_DRY_KM for totals of 0 mm (NaN and 0
-    otherwise)."""
-    n = len(truth)
-    nb_max, wet_min, wet_n = np.full(n, np.nan), np.full(n, np.nan), np.zeros(n, dtype="int64")
+def _neighbour_max(truth: pd.DataFrame, stations: pd.DataFrame) -> np.ndarray:
+    """For totals of at least RAIN_SUPPORT_MM: the largest total within RAIN_SUPPORT_KM of another station in
+    the same window whose own total passes gross and inconsistent; NaN otherwise or if none."""
+    res = np.full(len(truth), np.nan)
     pos = stations.drop_duplicates("station_id").set_index("station_id")[["lat", "lon"]]
     t = truth.join(pos, on="station_id")
     lat = np.radians(t["lat"].to_numpy(dtype="float64"))
@@ -173,30 +182,22 @@ def _neighbour_stats(truth: pd.DataFrame, stations: pd.DataFrame) -> tuple[np.nd
     val = t["obs"].to_numpy(dtype="float64")
     has = np.isfinite(lat) & np.isfinite(lon) & np.isfinite(val)
     usable = has & (t["qc"].to_numpy(dtype="int64") == 0)
-    big, dry = has & (val >= config.RAIN_SUPPORT_MM), has & (val < DRY_MM)
+    big = has & (val >= config.RAIN_SUPPORT_MM)
     when = t["valid_time"].to_numpy()
-    for w in np.unique(when):
+    for w in np.unique(when[big]):
         inw = when == w
-        rows, cols = np.flatnonzero(inw & (big | dry)), np.flatnonzero(inw & usable)
-        if not len(rows) or not len(cols):
+        rows, cols = np.flatnonzero(inw & big), np.flatnonzero(inw & usable)
+        if not len(cols):
             continue
         a = (np.sin((lat[cols][None, :] - lat[rows][:, None]) / 2) ** 2 + np.cos(lat[rows][:, None])
              * np.cos(lat[cols][None, :]) * np.sin((lon[cols][None, :] - lon[rows][:, None]) / 2) ** 2)
         km = 2 * 6371.0 * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
         km[rows[:, None] == cols[None, :]] = np.inf                     # never a station's own total
-        v = val[cols][None, :]
         near = km <= config.RAIN_SUPPORT_KM
-        hi = np.where(near, v, -np.inf).max(axis=1)
-        sel = big[rows] & near.any(axis=1)
-        nb_max[rows[sel]] = hi[sel]
-        near = km <= config.RAIN_DRY_KM
-        lo = np.where(near, v, np.inf).min(axis=1)
-        cnt = near.sum(axis=1)
-        sel = dry[rows]
-        wet_n[rows[sel]] = cnt[sel]
-        sel = sel & (cnt > 0)
-        wet_min[rows[sel]] = lo[sel]
-    return nb_max, wet_min, wet_n
+        hi = np.where(near, val[cols][None, :], -np.inf).max(axis=1)
+        sel = near.any(axis=1)
+        res[rows[sel]] = hi[sel]
+    return res
 
 
 # --------------------------------------------------------------------------------------------------
@@ -213,8 +214,7 @@ def due_leads(run: datetime, now: datetime) -> list[int]:
 def build_rain_pairs(fc: pd.DataFrame, truth: pd.DataFrame, stations: pd.DataFrame) -> pd.DataFrame:
     """PAIRS_RAIN rows: forecasts joined with truth on (station, valid time). A case (run, lead, station)
     is kept only when every model present at its (run, lead) has a forecast there (event equalisation);
-    qc then carries the truth's bits and the unsupported and contradicted bits, which need every model's
-    forecast."""
+    qc then carries the truth's bits and the unsupported bit, which needs every model's forecast."""
     if not len(fc) or not len(truth):
         return pd.DataFrame({f.name: pd.Series(dtype="object") for f in PAIRS_RAIN})
     f = fc[["model", "run_init", "lead_h", "valid_time", "station_id", "value"]].rename(columns={"value": "fc"})
@@ -231,12 +231,7 @@ def build_rain_pairs(fc: pd.DataFrame, truth: pd.DataFrame, stations: pd.DataFra
     need = o >= config.RAIN_SUPPORT_MM
     share = config.RAIN_SUPPORT_SHARE * o
     supported = (wettest >= share) | (p["nb_max"].astype("float64") >= share)
-    driest = p.groupby(key)["fc"].transform("min").astype("float64")
-    contradicted = ((o < DRY_MM) & (p["nb_wet_n"].astype("int64") >= config.RAIN_DRY_MIN_NEIGHBOURS)
-                    & (p["nb_wet_min"].astype("float64") >= config.RAIN_DRY_WET_MM - EPS)
-                    & (driest >= config.RAIN_DRY_WET_MM - EPS))
-    p["qc"] = (p["qc"].astype("int64") | np.where(need & ~supported, RAIN_QC["unsupported"], 0)
-               | np.where(contradicted, RAIN_QC["contradicted"], 0)).astype("int8")
+    p["qc"] = (p["qc"].astype("int64") | np.where(need & ~supported, RAIN_QC["unsupported"], 0)).astype("int8")
     st = stations.drop_duplicates("station_id").set_index("station_id")[["is_europe", "is_greece"]]
     p = p.join(st, on="station_id", how="inner")
     p["run_hour"] = p["run_init"].dt.hour.astype("int8")

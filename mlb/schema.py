@@ -655,7 +655,7 @@ RAIN_DECIMALS: Mapping[str, int] = {
     **{f"ets{t:g}": 3 for t in config.RAIN_THRESHOLDS_MM}, **{f"fbi{t:g}": 2 for t in config.RAIN_THRESHOLDS_MM},
     **{f"sedi{t:g}": 3 for t in config.RAIN_THRESHOLDS_MM},
     "ets_diff": 3, "ets_diff_lo": 3, "ets_diff_hi": 3, "mean_fc": 2}
-RAIN_QC_NAMES: tuple[str, ...] = ("gross", "inconsistent", "unsupported", "contradicted")
+RAIN_QC_NAMES: tuple[str, ...] = ("gross", "inconsistent", "unsupported")
 _RAIN_BOARD_KEYS = ("schema_version", "param", "region", "run_hour", "window", "window_days", "ranked", "unit",
                     "rank_metric", "reference_model", "generated_at", "first_run", "last_run", "leads",
                     "thresholds_mm", "cases", "events", "mean_obs", "runs_expected", "provisional_runs",

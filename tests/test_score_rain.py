@@ -109,7 +109,7 @@ def test_unsupported_needs_a_neighbour_or_a_model():
                        "is_europe": False, "is_greece": False})
     truth = pd.DataFrame({"station_id": ["S:1", "S:2", "S:3"], "valid_time": end, "obs": [690.0, 0.2, 150.0],
                           "truth": "2x12h", "qc": np.int8(0)})
-    truth["nb_max"], truth["nb_wet_min"], truth["nb_wet_n"] = srain._neighbour_stats(truth, st)
+    truth["nb_max"] = srain._neighbour_max(truth, st)
     assert truth["nb_max"].tolist()[:1] == [0.2] and np.isnan(truth["nb_max"][2])   # S:3 is 600 km away
     run = pd.Timestamp("2026-12-19 00:00Z")
     fc = pd.DataFrame({"model": ["a", "b"] * 3, "run_init": run, "lead_h": 30, "valid_time": end,
@@ -159,7 +159,7 @@ def test_rain_board_ranks_on_ets(scored):
     assert m["gfs025"]["ets_diff"][i] == pytest.approx(2 / 3 - 1, abs=1e-3)
     assert [m[k]["rank"][i] for k in ("ifs025", "gfs025", "aifs_single")] == ["1", "2", "3"]
     assert m["icon"]["ranked"] is False and m["icon"]["ets1"][i] is None
-    assert b["qc_rejected"] == {"gross": 9 * 5, "inconsistent": 9 * 5, "unsupported": 0, "contradicted": 0}
+    assert b["qc_rejected"] == {"gross": 9 * 5, "inconsistent": 9 * 5, "unsupported": 0}
     assert b["mean_obs"][i] == pytest.approx(np.mean(OBS), abs=0.01)
 
 
@@ -203,33 +203,21 @@ def test_code_value_fails_gross_and_supports_nobody():
     assert near["qc"].tolist() == [0]                             # only the code value itself
 
 
-def _dry_case(neighbours, models, far=None):
-    """Tivat-shaped: S:0 sends 0 mm; neighbours (km north, mm); models (name, mm) at S:0."""
-    end = pd.Timestamp("2026-12-22 06:00Z")
-    ids = ["S:0"] + [f"S:{i + 1}" for i in range(len(neighbours))]
-    km = [0.0] + [d for d, _ in neighbours]
-    st = pd.DataFrame({"station_id": ids, "lat": [42.4 + d / 111.195 for d in km], "lon": 18.73,
-                       "is_europe": True, "is_greece": False})
-    truth = pd.DataFrame({"station_id": ids, "valid_time": end, "obs": [0.0] + [v for _, v in neighbours],
-                          "truth": "24h", "qc": np.int8(0)})
-    truth["nb_max"], truth["nb_wet_min"], truth["nb_wet_n"] = srain._neighbour_stats(truth, st)
-    run = pd.Timestamp("2026-12-21 00:00Z")
-    fc = pd.DataFrame([{"model": m, "run_init": run, "lead_h": 30, "valid_time": end, "station_id": sid,
-                        "value": v if sid == "S:0" else 10.0} for m, v in models for sid in ids])
-    p = srain.build_rain_pairs(fc, truth, st)
-    return int(p.loc[p["station_id"] == "S:0", "qc"].iloc[0]), truth.set_index("station_id").loc["S:0"]
-
-
-def test_dry_report_contradicted_by_neighbours_and_every_model():
-    wet = [(44.0, 29.2), (43.0, 50.8), (45.0, 71.7)]
-    qc, row = _dry_case(wet, [("ifs025", 97.0), ("gfs025", 62.0)])
-    assert qc == srain.RAIN_QC["contradicted"]
-    assert row["nb_wet_n"] == 3 and row["nb_wet_min"] == pytest.approx(29.2)
-    assert _dry_case(wet, [("ifs025", 97.0), ("gfs025", 4.9)])[0] == 0          # one model below 5 mm
-    assert _dry_case(wet[:1], [("ifs025", 97.0), ("gfs025", 62.0)])[0] == 0     # one neighbour only
-    assert _dry_case(wet + [(30.0, 4.0)], [("ifs025", 97.0), ("gfs025", 62.0)])[0] == 0   # a neighbour under 5 mm
-    assert _dry_case(wet[:1] + [(60.0, 40.0)], [("ifs025", 97.0), ("gfs025", 62.0)])[0] == 0   # 60 km is too far
-    assert _dry_case([(44.0, 5.0), (43.0, 5.0)], [("ifs025", 5.0), ("gfs025", 5.0)])[0] == srain.RAIN_QC["contradicted"]
+def test_a_24h_total_may_not_be_below_its_own_shorter_totals():
+    end = datetime(2026, 12, 20, 6, tzinfo=timezone.utc)
+    rows = (_obs_rows("S:13457", end, 24.0, [0.0]) + _obs_rows("S:13457", end, 12.0, [17.0])      # Tivat, 20 Dec
+            + _obs_rows("S:13457", end - timedelta(hours=18), 6.0, [3.0])
+            + _obs_rows("S:12756", end, 24.0, [14.8]) + _obs_rows("S:12756", end, 1.0, [0.5] * 12 + [0.75] * 12)
+            + _obs_rows("S:3", end, 24.0, [5.0]) + _obs_rows("S:3", end - timedelta(hours=6), 6.0, [6.9])
+            + _obs_rows("S:4", end, 24.0, [5.0]) + _obs_rows("S:4", end - timedelta(hours=6), 6.0, [7.1])
+            + _obs_rows("S:5", end, 24.0, [40.0]) + _obs_rows("S:5", end, 3.0, [6.0] * 8))
+    obs = pd.DataFrame(rows)[["station_id", "obs_time", "period_h", "value"]]
+    qc = srain.rain_truth(obs, [end]).set_index("station_id")["qc"]
+    inc = srain.RAIN_QC["inconsistent"]
+    assert qc["S:13457"] == inc                    # 0.0 mm against 17.0 mm in the 12 h before
+    assert qc["S:12756"] == 0                      # 24 hourly totals sum to 15.0 mm, within 2 mm of 14.8
+    assert qc["S:3"] == 0 and qc["S:4"] == inc     # a 6 h total 1.9 mm, then 2.1 mm, above the 24 h total
+    assert qc["S:5"] == 0                          # eight 3 h totals sum to 48 mm: 8 mm over, inside 25 %
 
 
 def test_rain_qc_version_change_redoes_every_run(scored, monkeypatch):
@@ -241,9 +229,9 @@ def test_rain_qc_version_change_redoes_every_run(scored, monkeypatch):
     assert srain.rain_score_runs(now=NOW, data_dir=data_dir) > 0
     assert srain._stored_qc(path) == "a later version"
     sums = srain.read_rain_sums(RUNS[0].date(), RUNS[-1].date(), data_dir)
-    assert set(srain.REJ_COLS) <= set(sums.columns) and (sums["rej_contradicted"] == 0).all()
+    assert set(srain.REJ_COLS) <= set(sums.columns)
 
 
 def test_sums_written_before_a_check_existed_read_as_zero(data_dir):
     s = srain._with_rej(pd.DataFrame({"n": [3], "rej_gross": [1]}))
-    assert s[list(srain.REJ_COLS)].iloc[0].tolist() == [1, 0, 0, 0]
+    assert s[list(srain.REJ_COLS)].iloc[0].tolist() == [1, 0, 0]

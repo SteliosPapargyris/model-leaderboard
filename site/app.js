@@ -21,7 +21,7 @@
     { id: 'fbi1', label: 'Freq. bias ≥ 1 mm' }, { id: 'fbi10', label: 'Freq. bias ≥ 10 mm' },
   ];
   const RAIN_QC = [['gross', 'Outside 0 to 1000 mm, or a code value'], ['inconsistent', 'Station totals disagree'],
-    ['unsupported', '100 mm or more, no station or model near it'], ['contradicted', 'Dry, but stations near it and every model wet']];
+    ['unsupported', '100 mm or more, no station or model near it']];
   const SHORT = { t2m: 'Temperature', td2m: 'Dewpoint', wspd10: 'Wind speed', mslp: 'Pressure' };
   const KIND = { AI: 'AI', NWP: 'Physics' };
   // The ranking rule of mlb/export/json_export.build_board: config.MIN_RANKED_MODELS and MODEL_RUN_AVAILABILITY.
