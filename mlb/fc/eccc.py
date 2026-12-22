@@ -112,6 +112,14 @@ def parse_file_name(name: str) -> tuple[datetime, str, str, str, int] | None:
     return run, m[3], m[4], m[5], int(m[6])
 
 
+#: GDPS 24 h precipitation file (probed 22 Dec 2026): GRIB2 0/1/8 (total precipitation), stepRange end-24 to end.
+#: ecCodes reads its shortName and units as 'unknown' (tablesVersion 4), so the unit is set here: kg m**-2,
+#: since its global mean for the 24 h ending +30 h of 21 Dec 00Z was 2.58 against 3.16 mm for IFS's 0-30 h.
+RAIN_FILE = "Precip-Accum24h_Sfc"
+RAIN_PARAM = (0, 1, 8)
+RAIN_UNITS = "kg m**-2"
+
+
 class EcccFetcher(Fetcher):
     """GDPS or GEML from dd.weather.gc.ca (see the module docstring)."""
 
@@ -196,6 +204,33 @@ class EcccFetcher(Fetcher):
 
     # -- the run -------------------------------------------------------------------------------------
 
+    def fetch_rain(self, run: datetime, stations: pd.DataFrame) -> pd.DataFrame:
+        """24 h rain windows of one GDPS run (mlb.fc.rain): the ready 24 h total file at each window end."""
+        from mlb.fc import rain
+
+        if self.model_id != "gdps":
+            raise NotImplementedError(f"{self.model_id} has no precipitation field")
+        run = run.astimezone(timezone.utc)
+        ends = rain.window_leads(self.model_id, run.hour)
+        st = stations[["station_id", "lat", "lon"]].reset_index(drop=True)
+        windows: dict[int, np.ndarray] = {}
+        srcs: dict[int, str] = {}
+        lookup: PointLookup | None = None
+        for end in ends:
+            msg, url, _ = self._message(run, end, RAIN_FILE)
+            k = msg.keys
+            param = (k.get("discipline"), k.get("parameterCategory"), k.get("parameterNumber"))
+            if tuple(int(x) if x is not None else None for x in param) != RAIN_PARAM:
+                raise FieldMismatch(f"{url}: parameter {param}, expected {RAIN_PARAM} (total precipitation)")
+            rain.check_accumulation(k, start=end - rain.config.RAIN_ACCUM_H, end=end, what=url)
+            lookup = self.lookup(RegularGrid.from_grib_keys(k), st)
+            assert msg.values is not None
+            windows[end] = rain.windows_from_totals(
+                {end: to_archive_units("precip", lookup.values(msg.values), RAIN_UNITS),
+                 end - rain.config.RAIN_ACCUM_H: np.zeros(len(st))}, [end])[end]
+            srcs[end] = url
+        return rain.rain_rows(self.model_id, run, lookup, windows, srcs)
+
     def fetch_run(self, run: datetime, stations: pd.DataFrame, leads: Sequence[int] | None = None) -> pd.DataFrame:
         run = run.astimezone(timezone.utc)
         leads = tuple(self.leads_for(run) if leads is None else leads)
@@ -242,6 +277,8 @@ class EcccFetcher(Fetcher):
         if not frames:
             return schema.empty_frame(schema.FC)
         return pd.concat(frames, ignore_index=True)
+
+
 
 
 def make_fetcher(model_id: str, **kwargs: Any) -> Fetcher:

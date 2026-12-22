@@ -76,8 +76,23 @@ class DataPaths:
         return self.root / "fc"
 
     @property
+    def fc_rain(self) -> Path:
+        """``fc_rain/<model>/<YYYYMMDDHH>.parquet``: 24 h forecast rain at the stations (mlb.fc.rain)."""
+        return self.root / "fc_rain"
+
+    @property
     def pairs(self) -> Path:
         return self.root / "pairs"
+
+    @property
+    def pairs_rain(self) -> Path:
+        """``pairs_rain/<YYYYMMDDHH>.parquet``: 24 h rain forecasts matched with SYNOP totals (mlb.score.rain)."""
+        return self.root / "pairs_rain"
+
+    @property
+    def rain_sums(self) -> Path:
+        """``scores/rain_sums/<YYYYMMDD>.parquet``: daily contingency counts of the rain board."""
+        return self.root / "scores" / "rain_sums"
 
     @property
     def scores(self) -> Path:
@@ -656,6 +671,57 @@ def get_model(model_id: str) -> ModelSpec:
         return MODELS[model_id]
     except KeyError:
         raise KeyError(f"unknown model id {model_id!r}; known: {', '.join(MODEL_IDS)}") from None
+
+
+# --------------------------------------------------------------------------------------------------
+# 24-hour precipitation (phase 2, started 22 Dec 2026; dossier 6.1, 6.2, 6.10)
+# --------------------------------------------------------------------------------------------------
+
+#: Board id, label and unit of the rain board. Scored apart from PARAMS (categorical scores, its own leads).
+RAIN_ID = "precip24"
+RAIN_LABEL = "24 h precipitation"
+RAIN_ACCUM_H = 24
+#: Windows end at 06 UTC: on 19 and 20 Dec 2026 our SYNOP archive held a direct 24 h total at 06 UTC from
+#: 1,524 stations, against 593 at 00 UTC, 622 at 12 UTC and 439 at 18 UTC (RECORD.md, 22 Dec 2026).
+RAIN_WINDOW_END_HOUR = 6
+#: Event thresholds, mm in 24 h: ETS at each, frequency bias at the first two, SEDI at the last (dossier 6.1).
+RAIN_THRESHOLDS_MM: tuple[float, ...] = (1.0, 10.0, 50.0)
+#: The board is ranked on ETS at this threshold (proposal: the most cases, so the most stable).
+RAIN_RANK_THRESHOLD_MM = 1.0
+#: Gross check on the observed 24 h total: 0 <= total < 1 m (dossier 6.2 [method-23]).
+RAIN_MAX_MM = 1000.0
+#: Forecast rain is fetched back this far, so the first windows with SYNOP truth (from 20 Dec 2026 06 UTC)
+#: get every lead: +222 h reaches back to the 11 Dec 00 UTC run.
+RAIN_BACKFILL_DAYS = 13
+#: Runs per model fetched in one pass of the forecast clock (the back-fill goes in steps, newest first).
+RAIN_MAX_RUNS_PER_PASS = 4
+#: A run that could not be fetched is tried again after this many hours.
+RAIN_RETRY_H = 12
+#: Models with a precipitation field (probed 22 Dec 2026); GEML has none.
+RAIN_MODEL_IDS: tuple[str, ...] = tuple(m for m in MODEL_IDS if m != "geml")
+
+
+def rain_leads(run_hour: int, max_lead: int | None = None) -> tuple[int, ...]:
+    """Leads at which a RAIN_ACCUM_H window ending at RAIN_WINDOW_END_HOUR UTC ends, for runs at ``run_hour``:
+    the window must start at or after the first lead and end at or before ``max_lead`` (default the last
+    lead). 00 UTC runs: 30, 54, ..., 222; 12 UTC runs: 42, 66, ..., 234."""
+    top = max(LEADS) if max_lead is None else int(max_lead)
+    lead = (RAIN_WINDOW_END_HOUR - int(run_hour)) % 24
+    out = []
+    while lead <= top:
+        if lead - RAIN_ACCUM_H >= min(LEADS):
+            out.append(lead)
+        lead += 24
+    return tuple(out)
+
+
+def model_rain_leads(model_id: str, run_hour: int) -> tuple[int, ...]:
+    """rain_leads cut at the model's last lead for that cycle; empty for a model without rain."""
+    spec = get_model(model_id)
+    leads = spec.leads_for(run_hour)
+    if model_id not in RAIN_MODEL_IDS or not leads:
+        return ()
+    return rain_leads(run_hour, max(leads))
 
 
 def models_for_param(param_id: str) -> tuple[str, ...]:

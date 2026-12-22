@@ -105,11 +105,14 @@ _UNITS: Mapping[str, Mapping[str, Callable[[Any], Any]]] = {
     "temperature": {"K": k_to_c, "C": np.asarray, "degC": np.asarray, "deg C": np.asarray, "°C": np.asarray},
     "pressure": {"Pa": pa_to_hpa, "hPa": np.asarray},
     "speed": {"m s**-1": np.asarray, "m/s": np.asarray, "m s-1": np.asarray},
+    # precipitation: IFS 'tp' and CIRA 'apcp' in m, the others in kg m**-2 = mm (probed 22 Dec 2026)
+    "precip": {"m": lambda v: np.asarray(v, dtype="float64") * 1000.0, "kg m**-2": np.asarray,
+               "kg m-2": np.asarray, "mm": np.asarray},
     "humidity": {"%": np.asarray},
     "height": {"m**2 s**-2": geopotential_to_m, "m2 s-2": geopotential_to_m, "m": np.asarray, "gpm": np.asarray},
 }
 _KIND_OF = {"t2m": "temperature", "td2m": "temperature", "mslp": "pressure", "u10": "speed", "v10": "speed",
-            "wspd10": "speed", "rh2m": "humidity", "orog": "height"}
+            "wspd10": "speed", "rh2m": "humidity", "orog": "height", "precip": "precip"}
 
 
 def to_archive_units(field_id: str, values: Any, units: str) -> np.ndarray:

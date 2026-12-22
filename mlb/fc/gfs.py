@@ -148,6 +148,30 @@ class GfsFetcher(Fetcher):
                 out.append(run)
         return out
 
+    def fetch_rain(self, run: datetime, stations: pd.DataFrame) -> pd.DataFrame:
+        """24 h rain windows of one run (mlb.fc.rain): APCP totals since the start (kg m**-2, probed
+        22 Dec 2026) at each window's start and end step."""
+        from mlb.fc import rain
+
+        run = _utc(run)
+        ends = rain.window_leads(self.model_id, run.hour)
+        st = stations[["station_id", "lat", "lon"]].reset_index(drop=True)
+        totals: dict[int, np.ndarray] = {}
+        srcs: dict[int, str] = {}
+        lookup: PointLookup | None = None
+        for step in rain.boundary_steps(ends):
+            grib_url = file_url(run, step, bucket=self.bucket)
+            msg, srcs[step], rec = rain.noaa_total(self.session, grib_url, file_url(run, step, bucket=self.bucket, idx=True),
+                                                   step, run=run)
+            self.record(url=grib_url, byte_range=[rec.start, rec.end], sha256=msg.sha256, field="precip", step=int(step),
+                        grib={key: plain(msg.keys.get(key)) for key in ("shortName", "units", "stepRange", "dataDate",
+                                                                         "dataTime", "Ni", "Nj")})
+            lookup = self.lookup(RegularGrid.from_grib_keys(msg.keys), st)
+            assert msg.values is not None
+            totals[step] = to_archive_units("precip", lookup.values(msg.values), str(msg.keys.get("units")))
+        return rain.rain_rows(self.model_id, run, lookup, rain.windows_from_totals(totals, ends),
+                              {e: srcs[e] for e in ends})
+
     def fetch_step(self, run: datetime, step: int, wanted: Sequence[str]) -> StepFields:
         """.idx, byte ranges and decoded messages of the records ``wanted`` ("VAR:level") at one step."""
         idx_url = file_url(run, step, bucket=self.bucket, idx=True)

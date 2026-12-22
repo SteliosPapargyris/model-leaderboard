@@ -374,6 +374,33 @@ class EcmwfFetcher(Fetcher):
         return concat_rows(frames)
 
 
+    def fetch_rain(self, run: datetime, stations: pd.DataFrame) -> pd.DataFrame:
+        """24 h rain windows of one run (mlb.fc.rain): 'tp', the total since the start (IFS in m, AIFS in
+        kg m**-2, probed 22 Dec 2026), at each window's start and end step."""
+        from mlb.fc import rain
+
+        run = _utc(run)
+        ends = rain.window_leads(self.model_id, run.hour)
+        steps = rain.boundary_steps(ends)
+        bad = [s for s in steps if s not in set(steps_on_feed(self.model_id, run.hour))]
+        if bad:
+            raise ValueError(f"{self.model_id} {run:%H} UTC has no steps {bad}")
+        st = stations[["station_id", "lat", "lon"]].reset_index(drop=True)
+        totals: dict[int, np.ndarray] = {}
+        srcs: dict[int, str] = {}
+        lookup: PointLookup | None = None
+        for step in steps:
+            got = self.fetch_step(run, step, ["tp"])
+            msg = got.messages["tp"]
+            rain.check_accumulation(msg.keys, start=0, end=step, what=got.url)
+            lookup = self.lookup(RegularGrid.from_grib_keys(msg.keys), st)
+            assert msg.values is not None
+            totals[step] = to_archive_units("precip", lookup.values(msg.values), str(msg.keys.get("units")))
+            srcs[step] = got.source_url("tp")
+        windows = rain.windows_from_totals(totals, ends)
+        return rain.rain_rows(self.model_id, run, lookup, windows, {e: srcs[e] for e in ends})
+
+
 FC_COLUMNS = ("model", "model_version", "run_init", "lead_h", "valid_time", "station_id", "variable", "value",
               "accum_h", "cell_lat", "cell_lon", "cell_elev_m", "source_url", "retrieved_at")
 

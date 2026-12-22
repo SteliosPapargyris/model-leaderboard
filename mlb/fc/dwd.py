@@ -89,7 +89,11 @@ SHORT_NAMES: Mapping[str, frozenset[str]] = {
     "T_2M": frozenset({"2t"}), "TD_2M": frozenset({"2d"}), "RELHUM_2M": frozenset({"2r"}),
     "U_10M": frozenset({"10u"}), "V_10M": frozenset({"10v"}), "PMSL": frozenset({"prmsl"}),
     "HSURF": frozenset({"HSURF"}), "CLAT": frozenset({"tlat"}), "CLON": frozenset({"tlon"}),
+    "TOT_PREC": frozenset({"tp"}),
 }
+#: Precipitation: total since the start, kg m**-2, on the same grid as the other fields (ICON and AICON,
+#: probed on the 22 Dec 2026 12 UTC run).
+RAIN_VAR = "TOT_PREC"
 _KEYS: tuple[str, ...] = DEFAULT_KEYS + UNSTRUCTURED_GRID_KEYS
 
 
@@ -557,6 +561,35 @@ class DwdFetcher(Fetcher):
                             cache_dir=self.paths.grids / self.model_id)
 
     # -- the run -------------------------------------------------------------------------------------
+
+    def fetch_rain(self, run: datetime, stations: pd.DataFrame) -> pd.DataFrame:
+        """24 h rain windows of one run (mlb.fc.rain): TOT_PREC at each window's start and end step."""
+        from mlb.fc import rain
+
+        run = run.astimezone(timezone.utc)
+        ends = rain.window_leads(self.model_id, run.hour)
+        st = stations[["station_id", "lat", "lon"]].reset_index(drop=True)
+        totals: dict[int, np.ndarray] = {}
+        srcs: dict[int, str] = {}
+        grid: IconGrid | None = None
+        lookup: PointLookup | None = None
+        for step in rain.boundary_steps(ends):
+            url = file_url(self.feed, RAIN_VAR, run, step)
+            msg, _ = self._message(url, run=run, lead_h=step, var=RAIN_VAR)
+            keys = msg.keys
+            rain.check_accumulation(keys, start=0, end=step, what=url)
+            uuid, number, size = (str(keys.get("uuidOfHGrid")), int(keys.get("numberOfGridUsed") or -1),
+                                  int(keys.get("numberOfValues") or -1))
+            if grid is None or (grid.uuid, grid.number, grid.size) != (uuid, number, size):
+                if keys.get("gridType") != "unstructured_grid":
+                    raise FieldMismatch(f"{url}: gridType {keys.get('gridType')!r}")
+                grid = self._icon_grid(uuid, number, size, run)
+                lookup = self._lookup(grid, st)
+            assert lookup is not None and msg.values is not None
+            totals[step] = to_archive_units("precip", lookup.values(msg.values), str(keys.get("units")))
+            srcs[step] = url
+        return rain.rain_rows(self.model_id, run, lookup, rain.windows_from_totals(totals, ends),
+                              {e: srcs[e] for e in ends})
 
     def fetch_run(self, run: datetime, stations: pd.DataFrame, leads: Sequence[int] | None = None) -> pd.DataFrame:
         run = run.astimezone(timezone.utc)

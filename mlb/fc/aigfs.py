@@ -259,6 +259,30 @@ class AigfsFetcher(Fetcher):
                                                                     "dataTime", "Ni", "Nj")})
         return out, srcs
 
+    def fetch_rain(self, run: datetime, stations: pd.DataFrame) -> pd.DataFrame:
+        """24 h rain windows of one run (mlb.fc.rain): the sfc files' APCP totals since the start
+        ('0-30 hour acc', kg m**-2, probed 22 Dec 2026) at each window's start and end step. The total is
+        the last record of a file, so its range is open at the file end."""
+        from mlb.fc import rain
+
+        run = run.astimezone(timezone.utc)
+        ends = rain.window_leads(self.model_id, run.hour)
+        st = stations[["station_id", "lat", "lon"]].reset_index(drop=True)
+        totals: dict[int, np.ndarray] = {}
+        srcs: dict[int, str] = {}
+        lookup: PointLookup | None = None
+        for step in rain.boundary_steps(ends):
+            url = sfc_url(run, step)
+            msg, srcs[step], rec = rain.noaa_total(self.session, url, url + ".idx", step, run=run)
+            self.record(url=url, byte_range=[rec.start, rec.end], sha256=msg.sha256, field="precip", lead_h=int(step),
+                        grib={k: _plain(msg.keys.get(k)) for k in ("shortName", "units", "stepRange", "dataDate",
+                                                                    "dataTime", "Ni", "Nj")})
+            lookup = self.lookup(RegularGrid.from_grib_keys(msg.keys), st)
+            assert msg.values is not None
+            totals[step] = to_archive_units("precip", lookup.values(msg.values), str(msg.keys.get("units")))
+        return rain.rain_rows(self.model_id, run, lookup, rain.windows_from_totals(totals, ends),
+                              {e: srcs[e] for e in ends})
+
     def fetch_run(self, run: datetime, stations: pd.DataFrame, leads: Sequence[int] | None = None) -> pd.DataFrame:
         run = run.astimezone(timezone.utc)
         leads = tuple(leads) if leads is not None else self.leads_for(run)

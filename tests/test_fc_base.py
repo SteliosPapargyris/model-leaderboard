@@ -65,7 +65,12 @@ def test_to_archive_units():
     with pytest.raises(ValueError, match="unexpected unit"):
         base.to_archive_units("t2m", 32.0, "F")
     with pytest.raises(ValueError, match="no unit rule"):
-        base.to_archive_units("precip", 1.0, "kg m**-2")
+        base.to_archive_units("gust10", 1.0, "m s**-1")
+    # precipitation (22 Dec 2026): IFS and CIRA in m, the others in kg m**-2 = mm
+    assert base.to_archive_units("precip", 0.0123, "m") == pytest.approx(12.3)
+    assert base.to_archive_units("precip", 12.3, "kg m**-2") == 12.3
+    with pytest.raises(ValueError, match="unexpected unit"):
+        base.to_archive_units("precip", 1.0, "kg m**-2 s**-1")   # a rate is not a total
 
 
 # -- lookups and rows ------------------------------------------------------------------------------

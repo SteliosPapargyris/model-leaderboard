@@ -78,6 +78,13 @@ DISPATCH: Mapping[str, Target] = MappingProxyType({
         "max_lead: int | None = None) -> list[Path]",
         "scaffold",
         "One pass of the model clock: fetch every available run of the last lookback_h hours not stored yet."),
+    "fc-rain-due": Target(
+        "mlb.fc.rain", "fetch_rain_due",
+        "(model_ids: Sequence[str] | None = None, *, days: float = config.RAIN_BACKFILL_DAYS, "
+        "max_runs: int = config.RAIN_MAX_RUNS_PER_PASS, data_dir: Path | None = None, "
+        "now: datetime | None = None) -> list[Path]",
+        "22 Dec 2026",
+        "One pass of the rain clock: fetch the 24 h rain windows of up to max_runs runs per model, newest first."),
     "match": Target(
         "mlb.score.match", "match_runs",
         "(runs: Sequence[datetime], *, force: bool = False, data_dir: Path | None = None) -> int",
@@ -201,6 +208,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--lookback-h", type=float, default=48.0)
     s.add_argument("--max-lead", type=int, default=None)
 
+    s = sub.add_parser("fc-rain-due", help=DISPATCH["fc-rain-due"].doc)
+    s.add_argument("--model", type=_model_arg, action="append", dest="models", help="repeatable; default all")
+    s.add_argument("--days", type=float, default=None, help="how far back (default config.RAIN_BACKFILL_DAYS)")
+    s.add_argument("--max-runs", type=int, default=None, help="runs per model in this pass")
+
     for name in ("match", "score"):
         s = sub.add_parser(name, help=DISPATCH[name].doc)
         s.add_argument("--run", type=parse_time, action="append", dest="runs", help="repeatable")
@@ -288,6 +300,9 @@ def dispatch(args: argparse.Namespace) -> Any:
     if args.command == "fc-due":
         models = _models(args.models) if args.models else None
         return resolve("fc-due")(models, lookback_h=args.lookback_h, data_dir=d, max_lead=args.max_lead)
+    if args.command == "fc-rain-due":
+        kw = {k: v for k, v in (("days", args.days), ("max_runs", args.max_runs)) if v is not None}
+        return resolve("fc-rain-due")(_models(args.models) if args.models else None, data_dir=d, **kw)
     if args.command in ("match", "score"):
         return resolve(args.command)(_runs_from_args(args), force=args.force, data_dir=d)
     if args.command == "export":

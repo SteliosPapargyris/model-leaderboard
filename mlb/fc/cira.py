@@ -238,6 +238,10 @@ def _text(value: Any) -> Any:
     return value
 
 
+#: CIRA's precipitation variable: "6-hr accumulated precipitation", units m (probed 20 and 22 Dec 2026).
+RAIN_VAR = "apcp"
+
+
 class CiraFetcher(Fetcher):
     """GRAP_v100_GFS by HDF5 chunk byte ranges."""
 
@@ -278,6 +282,36 @@ class CiraFetcher(Fetcher):
             if leads and last >= max(leads):
                 out.append(run)
         return sorted(out)
+
+    def fetch_rain(self, run: datetime, stations: pd.DataFrame) -> pd.DataFrame:
+        """24 h rain windows of one run (mlb.fc.rain): the sum of the four 6 h 'apcp' totals (m) that end inside
+        each window; apcp at lead L covers L-6 h to L (checked against GFS, 22 Dec 2026)."""
+        from mlb.fc import rain
+
+        run = run.astimezone(timezone.utc)
+        ends = rain.window_leads(self.model_id, run.hour)
+        st = stations[["station_id", "lat", "lon"]].reset_index(drop=True)
+        cf = CiraFile(self.session, run)
+        try:
+            lookup = self.lookup(cf.grid, st)
+            buckets: dict[int, np.ndarray] = {}
+            srcs: dict[int, str] = {}
+            for lead in rain.bucket_steps(ends, bucket_h=6):
+                step = cf.step_of_lead.get(int(lead))
+                if step is None:
+                    raise ValueError(f"{cf.url}: no step for lead {lead}")
+                ref = cf.chunk(RAIN_VAR, step)
+                blob = self.session.fetch_ranges(cf.url, [(ref.offset, ref.offset + ref.size - 1)])[0]
+                field = decode_chunk(blob, ref.filters, ref.filter_mask, np.dtype(ref.dtype), ref.shape)
+                buckets[int(lead)] = to_archive_units("precip", lookup.values(field.reshape(-1)), ref.units)
+                srcs[int(lead)] = f"{cf.url}#bytes={ref.offset}-{ref.offset + ref.size - 1}"
+                self.record(url=cf.url, byte_range=[ref.offset, ref.offset + ref.size - 1], variable=ref.var,
+                            lead_h=int(lead), step=step, units=ref.units, etag=cf.etag,
+                            sha256=hashlib.sha256(blob).hexdigest())
+        finally:
+            cf.close()
+        return rain.rain_rows(self.model_id, run, lookup, rain.windows_from_buckets(buckets, ends, bucket_h=6),
+                              {e: srcs[e] for e in ends})
 
     def fetch_run(self, run: datetime, stations: pd.DataFrame, leads: Sequence[int] | None = None) -> pd.DataFrame:
         run = run.astimezone(timezone.utc)
