@@ -171,3 +171,18 @@ def test_rain_board_is_a_demo_until_the_window_is_full(scored):
     schema.validate_rain_board(b)
     assert b["demo"] and not b["ranked"] and all(r is None for x in b["models"] for r in x["rank"])
     assert "Demo, not ranked" in b["notes"][0]
+
+
+def test_sample_cases_for_the_journal(scored):
+    data_dir, _ = scored
+    pairs = pd.read_parquet(srain.pairs_rain_path(RUNS[0], data_dir))
+    a = srain.sample_cases(pairs, seed=2026120100)
+    b = srain.sample_cases(pairs, seed=2026120100)
+    pd.testing.assert_frame_equal(a, b)                                  # seeded: the same cases each time
+    assert a["kind"].tolist() == ["random"] * 3 + ["wettest obs", "wettest forecast"] + ["left out"] * 2
+    wet = a.loc[a["kind"] == "wettest obs"].iloc[0]
+    assert wet["station_id"] == "S:10004" and wet["obs"] == 60.0 and wet["ifs025"] == 60.0
+    assert wet["gfs025"] == 30.0 and wet["aifs_single"] == 61.5
+    assert (a.loc[a["kind"] == "random", "qc"] == 0).all()
+    assert set(a.loc[a["kind"] == "left out", "station_id"]) == {"S:10010", "S:10011"}
+    assert srain.sample_cases(pairs.iloc[:0]).empty

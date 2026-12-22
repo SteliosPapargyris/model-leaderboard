@@ -323,7 +323,39 @@ def rain_score_runs(runs: Sequence[datetime] | None = None, *, force: bool = Fal
         bad = {k: int(((pairs["qc"].astype("int64") & b) > 0).sum()) for k, b in RAIN_QC.items()} if len(pairs) else {}
         log.info("rain %s: %d pairs (%s left out), leads %s, models %s", io.run_tag(run), len(pairs),
                  ", ".join(f"{v} {k}" for k, v in bad.items()) or "none", leads, models)
+        for r in sample_cases(pairs, seed=int(io.run_tag(run))).itertuples(index=False):
+            d = r._asdict()
+            fcs = ", ".join(f"{m} {d[m]:.1f}" for m in models if m in d and np.isfinite(d[m]))
+            log.info("rain %s %s: %s, 24 h to %s, +%d h: obs %.1f mm (%s, qc %d); %s", io.run_tag(run), d["kind"],
+                     d["station_id"], pd.Timestamp(d["valid_time"]).strftime("%Y-%m-%d %HZ"), d["lead_h"],
+                     d["obs"], d["truth"], d["qc"], fcs)
     return written
+
+
+def sample_cases(pairs: pd.DataFrame, k: int = 3, seed: int = 0) -> pd.DataFrame:
+    """A few cases of one run to read in the journal and check by hand: k used cases drawn at random
+    (seeded, so a redone run shows the same ones), the wettest observed and the wettest forecast used
+    case, and the wettest case of up to 2 stations a check left out. One row a case: its key, obs, truth, qc and one column a
+    model, in mm."""
+    if not len(pairs):
+        return pd.DataFrame()
+    key = ["lead_h", "valid_time", "station_id"]
+    wide = pairs.pivot_table(index=key + ["obs", "truth", "qc"], columns="model", values="fc", aggfunc="first")
+    wide = wide.reset_index()
+    models = [c for c in wide.columns if c not in key + ["obs", "truth", "qc"]]
+    used = wide.loc[wide["qc"] == 0]
+    rng = np.random.default_rng(seed)
+    picks = []
+    if len(used):
+        picks.append(used.iloc[np.sort(rng.choice(len(used), size=min(k, len(used)), replace=False))]
+                     .assign(kind="random"))
+        picks.append(used.loc[[used["obs"].idxmax()]].assign(kind="wettest obs"))
+        picks.append(used.loc[[used[models].max(axis=1).idxmax()]].assign(kind="wettest forecast"))
+    left = wide.loc[wide["qc"] != 0]
+    if len(left):
+        picks.append(left.sort_values("obs", ascending=False).drop_duplicates("station_id").head(2)
+                     .assign(kind="left out"))
+    return pd.concat(picks, ignore_index=True)[["kind"] + key + ["obs", "truth", "qc"] + models]
 
 
 def _obs_mtime(t: datetime, data_dir: Path | None) -> float:
