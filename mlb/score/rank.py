@@ -196,10 +196,16 @@ def score_lead(rows: pd.DataFrame, dates: Sequence[date], *, models: Sequence[st
             continue
         sm, sr = frames[m].sums(paired), frames[reference].sums(paired)
         res.skill_pct = metrics.skill_pct(metrics.score(metric, sm), metrics.score(metric, sr))
-        iv = bootstrap.paired_intervals(
-            (frames[m].daily(paired, num_col), frames[reference].daily(paired, num_col)),
-            frames[m].daily(paired, "n"), metric, key=(*key, "skill", m))
-        res.skill_lo, res.skill_hi = iv["skill"]
+        # With block_days days of station checks or fewer, every resample repeats the sample and the
+        # "interval" is the point value. The page showed "+0.2 (+0.2 to +0.2)" for AIGFS with 2 of 7 days,
+        # and Greek boards keep days with no checks (n = 0 rows count a present model's run), so
+        # count days with checks, not run dates (22 Dec 2026). No interval then.
+        n_daily = frames[m].daily(paired, "n")
+        if np.count_nonzero(n_daily > 0) > config.BOOTSTRAP.block_days:
+            iv = bootstrap.paired_intervals(
+                (frames[m].daily(paired, num_col), frames[reference].daily(paired, num_col)),
+                n_daily, metric, key=(*key, "skill", m))
+            res.skill_lo, res.skill_hi = iv["skill"]
     if ranked_window and ranked and common:
         window_score = {m: metrics.score(metric, frames[m].sums(common)) for m in ranked}
         scored = [m for m in ranked if window_score[m] is not None]

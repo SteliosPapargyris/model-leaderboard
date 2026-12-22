@@ -121,7 +121,7 @@
   <h2 id="intervals">Intervals</h2>
   <ul>
     <li><strong>Reference model:</strong> IFS 0.25. The board column "vs IFS 0.25" is the difference in the ranked score, in %: negative means a lower error than IFS 0.25.</li>
-    <li><strong>How:</strong> daily paired differences against the reference, resampled with a moving-block bootstrap of 3-day blocks, 1,000 resamples, giving a 95 % interval.</li>
+    <li><strong>How:</strong> daily paired differences against the reference, resampled with a moving-block bootstrap of 3-day blocks, 1,000 resamples, giving a 95 % interval. A model with station checks on 3 days or fewer gets no interval: one block leaves nothing to resample.</li>
     <li><strong>Squared errors are averaged first,</strong> then the root is taken, as WMO prescribes.</li>
     <li><strong>Many boards at once:</strong> the intervals are for one board. A claim across many boards needs a wider interval (for 12 tests, 99.6 % each).</li>
   </ul>

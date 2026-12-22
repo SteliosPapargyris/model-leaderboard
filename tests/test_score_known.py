@@ -326,6 +326,38 @@ def test_unranked_window_has_no_ranks_but_keeps_skill():
     assert res.models[B].skill_pct == pytest.approx(-100.0)
 
 
+def test_no_interval_from_three_days_or_fewer():
+    # 22 Dec 2026: AIGFS below the line with 2 of 7 days showed "+0.2 (+0.2 to +0.2)". With 3-day blocks
+    # and 3 days or fewer every resample is the sample itself; the skill stays, the interval goes.
+    days7 = [date(2026, 11, 1) + timedelta(days=i) for i in range(7)]
+    mse_b = [4.0, 2.0, 9.0, 1.0]
+    for n_b in (1, 2, 3, 4):
+        rows = pd.concat([_sums_rows(A, [1.0] * 7), _sums_rows(B, mse_b[:n_b])])
+        res = rank.score_lead(rows, days7, models=[A, B], eligible={A}, ranked_window=False, key=("7d", n_b))
+        b = res.models[B]
+        rmse_b = math.sqrt(sum(mse_b[:n_b]) / n_b)
+        assert b.runs == n_b and b.skill_pct == pytest.approx(100.0 * (1.0 - rmse_b))
+        if n_b <= config.BOOTSTRAP.block_days:
+            assert b.skill_lo is None and b.skill_hi is None, n_b
+        else:
+            # 4 days: two blocks from starts 0 or 1 give 4 distinct resamples, MSE 3.5 to 4.75
+            assert b.skill_lo < b.skill_pct < b.skill_hi
+            assert b.skill_lo >= 100.0 * (1.0 - math.sqrt(4.75)) - 1e-9
+            assert b.skill_hi <= 100.0 * (1.0 - math.sqrt(3.5)) + 1e-9
+    # Greek boards keep days with no station checks (n = 0 for every model that day). 6 run dates with
+    # checks on 1 of them collapse like 1 day: no interval. With checks on 4 the interval comes back.
+    mse_6 = [4.0, 2.0, 9.0, 1.0, 6.0, 3.0]
+    for with_checks, expect_iv in (([2], False), ([0, 2, 3, 5], True)):
+        rows = pd.concat([_sums_rows(A, [1.0] * 7), _sums_rows(B, mse_6)], ignore_index=True)
+        empty = ~rows["date"].isin([days7[k] for k in with_checks])
+        rows.loc[empty, ["n", "sum_e2", "sum_abs_e"]] = 0
+        res = rank.score_lead(rows, days7, models=[A, B], eligible={A}, ranked_window=False, key=("7d", 6))
+        b = res.models[B]
+        rmse_b = math.sqrt(sum(mse_6[k] for k in with_checks) / len(with_checks))
+        assert b.runs == 6 and b.skill_pct == pytest.approx(100.0 * (1.0 - rmse_b))
+        assert (b.skill_lo is not None and b.skill_lo < b.skill_hi) if expect_iv else (b.skill_lo is None), with_checks
+
+
 def test_bootstrap_is_deterministic_and_paired():
     a = bootstrap.block_indices(30, rng=bootstrap.rng_for("board", 72))
     b = bootstrap.block_indices(30, rng=bootstrap.rng_for("board", 72))
