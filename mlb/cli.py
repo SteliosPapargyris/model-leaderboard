@@ -85,6 +85,13 @@ DISPATCH: Mapping[str, Target] = MappingProxyType({
         "now: datetime | None = None) -> list[Path]",
         "22 Dec 2026",
         "One pass of the rain clock: fetch the 24 h rain windows of up to max_runs runs per model, newest first."),
+    "rain-score": Target(
+        "mlb.score.rain", "rain_score_runs",
+        "(runs: Sequence[datetime] | None = None, *, force: bool = False, data_dir: Path | None = None, "
+        "now: datetime | None = None) -> int",
+        "22 Dec 2026",
+        "Match the 24 h rain of each run with SYNOP truth and write its daily contingency counts; default: "
+        "every run of the last RAIN_SCORE_DAYS days; return pairs rows written."),
     "match": Target(
         "mlb.score.match", "match_runs",
         "(runs: Sequence[datetime], *, force: bool = False, data_dir: Path | None = None) -> int",
@@ -213,7 +220,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--days", type=float, default=None, help="how far back (default config.RAIN_BACKFILL_DAYS)")
     s.add_argument("--max-runs", type=int, default=None, help="runs per model in this pass")
 
-    for name in ("match", "score"):
+    for name in ("match", "score", "rain-score"):
         s = sub.add_parser(name, help=DISPATCH[name].doc)
         s.add_argument("--run", type=parse_time, action="append", dest="runs", help="repeatable")
         s.add_argument("--start", type=parse_time, default=None)
@@ -305,6 +312,9 @@ def dispatch(args: argparse.Namespace) -> Any:
         return resolve("fc-rain-due")(_models(args.models) if args.models else None, data_dir=d, **kw)
     if args.command in ("match", "score"):
         return resolve(args.command)(_runs_from_args(args), force=args.force, data_dir=d)
+    if args.command == "rain-score":
+        runs = _runs_from_args(args) if (args.runs or args.start or args.end) else None
+        return resolve("rain-score")(runs, force=args.force, data_dir=d)
     if args.command == "export":
         return resolve("export")(out_dir=args.out, now=args.now, data_dir=d)
     if args.command == "bundle":

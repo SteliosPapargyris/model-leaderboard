@@ -153,6 +153,44 @@ def test_gfs_fetch_rain_offline(data_dir):
     assert df["source_url"].str.contains("#bytes=").all()
 
 
+def test_aigfs_fetch_rain_offline_from_6h_records(data_dir):
+    """AIGFS windows come from the four 6 h records. The totals since the start in the same files carry an
+    offset that grows with the step, so windows taken from them would be 2.4 mm too wet."""
+    from mlb.fc import aigfs
+
+    files = {}
+    for step in rain.bucket_steps(config.model_rain_leads("aigfs", 0), bucket_h=6):
+        bucket = accum_message(step, start=step - 6, centre="kwbc")
+        tot = accum_message(step, centre="kwbc")
+        h = eccodes.codes_new_from_message(tot)
+        try:
+            eccodes.codes_set_values(h, eccodes.codes_get_values(h) + 0.1 * step)     # drifting totals
+            tot = eccodes.codes_get_message(h)
+        finally:
+            eccodes.codes_release(h)
+        idx = (f"1:0:d={RUN:%Y%m%d%H}:APCP:surface:{step - 6}-{step} hour acc fcst:\n"
+               f"2:{len(bucket)}:d={RUN:%Y%m%d%H}:APCP:surface:0-{step} hour acc fcst:\n")
+        files[aigfs.sfc_url(RUN, step) + ".idx"] = idx
+        files[aigfs.sfc_url(RUN, step)] = bucket + tot
+    f = aigfs.make_fetcher("aigfs", session=FakeSession(files), data_dir=data_dir)
+    _check_rows(f.fetch_rain(RUN, THREE), "aigfs")
+    assert len({r["lead_h"] for r in f.provenance_records}) == len(rain.bucket_steps(config.rain_leads(0), bucket_h=6))
+
+
+def test_rain_method_stamp_makes_old_files_count_as_missing(data_dir, monkeypatch):
+    run = utc(2026, 12, 21, 0)
+    path = rain.rain_path("aigfs", run, data_dir)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"old")
+    assert not rain.rain_exists("aigfs", run, data_dir)              # no stamp: made the old way
+    rain._method_path("aigfs", run, data_dir).write_text(json.dumps({"method": config.RAIN_METHOD["aigfs"]}))
+    assert rain.rain_exists("aigfs", run, data_dir)
+    p2 = rain.rain_path("ifs025", run, data_dir)
+    p2.parent.mkdir(parents=True)
+    p2.write_bytes(b"x")
+    assert rain.rain_exists("ifs025", run, data_dir)                 # no method named: any file counts
+
+
 def test_cira_fetch_rain_offline(tmp_path, data_dir):
     """apcp at step k (lead 6k) = 0.1 k mm everywhere, so the window ending at lead L = 6k sums
     0.1 (k-3 + k-2 + k-1 + k) = 0.1 (4k - 6) mm: 1.4 mm for +30 h, 14.6 mm for +222 h."""

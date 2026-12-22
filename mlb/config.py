@@ -697,6 +697,25 @@ RAIN_BACKFILL_DAYS = 13
 RAIN_MAX_RUNS_PER_PASS = 4
 #: A run that could not be fetched is tried again after this many hours.
 RAIN_RETRY_H = 12
+#: Models whose rain is made a different way than at first: a stored rain file without this method stamp is
+#: fetched again (mlb.fc.rain.rain_exists). AIGFS: from its 6 h records, not its totals since the start
+#: (23 Dec 2026, see mlb.fc.aigfs.AigfsFetcher.fetch_rain).
+RAIN_METHOD: Mapping[str, str] = MappingProxyType({"aigfs": "6 h records, 23 Dec 2026"})
+#: Rain truth checks (mlb.score.rain): two complete totals of one station and window (24 h, 2 x 12 h, 4 x 6 h)
+#: may differ by at most max(RAIN_CONSISTENCY_MM, RAIN_CONSISTENCY_SHARE of the larger). SYNOP gives 6 and 12 h
+#: totals of 1 mm or more in whole mm, so four parts can differ from the 24 h total by up to 2 mm. On the
+#: window ending 20 Dec 2026 06 UTC, 24 h against 2 x 12 h at 1,185 stations: 99.7 % within 1 mm (local archive).
+RAIN_CONSISTENCY_MM = 2.0
+RAIN_CONSISTENCY_SHARE = 0.25
+#: A total of RAIN_SUPPORT_MM or more is kept only when a station within RAIN_SUPPORT_KM, or a model forecast
+#: for the case, reaches RAIN_SUPPORT_SHARE of it (proposal, 22 Dec 2026).
+RAIN_SUPPORT_MM = 100.0
+RAIN_SUPPORT_KM = 150.0
+RAIN_SUPPORT_SHARE = 0.1
+#: Export the rain boards and show the rain parameter on the page (off until the page can draw them).
+RAIN_BOARDS = False
+#: Runs the rain score looks at on each pass: the 30-day window plus the longest rain lead (234 h) and a day.
+RAIN_SCORE_DAYS = 41
 #: Models with a precipitation field (probed 22 Dec 2026); GEML has none.
 RAIN_MODEL_IDS: tuple[str, ...] = tuple(m for m in MODEL_IDS if m != "geml")
 

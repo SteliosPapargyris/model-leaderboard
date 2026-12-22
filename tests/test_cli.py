@@ -27,13 +27,13 @@ def test_parse_time(text, expected):
 
 def test_dispatch_table_is_complete():
     assert set(cli.DISPATCH) == {"stations", "obs-poll", "obs-backfill", "fc-fetch", "fc-backfill", "fc-due",
-                                 "fc-rain-due", "match", "score", "export", "bundle", "run-once"}
+                                 "fc-rain-due", "rain-score", "match", "score", "export", "bundle", "run-once"}
     targets = {k: f"{t.module}:{t.func}" for k, t in cli.DISPATCH.items()}
     assert targets == {
         "stations": "mlb.obs.stations:build_stations", "obs-poll": "mlb.obs.poll:poll",
         "obs-backfill": "mlb.obs.backfill:backfill", "fc-fetch": "mlb.fc.base:fetch_and_store",
         "fc-backfill": "mlb.fc.base:backfill", "fc-due": "mlb.fc.base:fetch_due",
-        "fc-rain-due": "mlb.fc.rain:fetch_rain_due",
+        "fc-rain-due": "mlb.fc.rain:fetch_rain_due", "rain-score": "mlb.score.rain:rain_score_runs",
         "match": "mlb.score.match:match_runs",
         "score": "mlb.score.aggregate:score_runs", "export": "mlb.export.json_export:build_site",
         "bundle": "mlb.export.bundle:build_bundle", "run-once": "mlb.pipeline:run_once"}

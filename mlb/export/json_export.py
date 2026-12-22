@@ -372,9 +372,45 @@ def runs_in_window(sums: pd.DataFrame, dates_by_lead: Mapping[int, Sequence[date
 
 
 def manifest_params() -> list[schema.ManifestParam]:
-    return [{"id": p.id, "label": p.label, "unit": p.error_unit, "value_unit": p.value_unit,
-             "rank_metric": p.rank_metric, "shown": list(p.shown), "large_error": p.large_error,
-             "models": list(config.models_for_param(p.id))} for p in config.PARAMS.values()]
+    out: list[schema.ManifestParam] = [
+        {"id": p.id, "label": p.label, "unit": p.error_unit, "value_unit": p.value_unit,
+         "rank_metric": p.rank_metric, "shown": list(p.shown), "large_error": p.large_error,
+         "models": list(config.models_for_param(p.id))} for p in config.PARAMS.values()]
+    if config.RAIN_BOARDS:
+        from mlb.export import rain_board
+        out.append({"id": config.RAIN_ID, "label": config.RAIN_LABEL, "unit": "mm", "value_unit": "mm",
+                    "rank_metric": rain_board.RANK_METRIC, "shown": ["fbi", "sedi"], "large_error": None,
+                    "models": list(config.RAIN_MODEL_IDS), "kind": "rain",
+                    "leads": {f"{h:02d}": list(config.rain_leads(h)) for h in config.RUN_HOURS},
+                    "thresholds_mm": [float(t) for t in config.RAIN_THRESHOLDS_MM]})
+    return out
+
+
+def _rain_boards(out: Path, *, now: datetime, generated_at: str,
+                 data_dir: Path | None = None) -> list[schema.ManifestBoard]:
+    """Write the rain boards (mlb.export.rain_board) and return their manifest entries. Off while
+    config.RAIN_BOARDS is False."""
+    if not config.RAIN_BOARDS:
+        return []
+    from mlb.export import rain_board
+    from mlb.score import rain as srain
+
+    first, last = rain_board.rain_date_span(now, max(w.days for w in config.WINDOWS))
+    sums = srain.read_rain_sums(first, last, data_dir)
+    entries: list[schema.ManifestBoard] = []
+    for region in config.REGION_IDS:
+        for h in config.RUN_HOURS:
+            for w in config.WINDOWS:
+                board = rain_board.build_rain_board(sums, region=region, run_hour=h, window=w, now=now,
+                                                    generated_at=generated_at)
+                schema.validate_rain_board(board)
+                data = encode(board)
+                rel = schema.BOARD_PATH_TEMPLATE.format(param=config.RAIN_ID, region=region, run_hour=h,
+                                                        window=w.id, digest=digest(data))
+                write_bytes_atomic(out / rel, data)
+                entries.append({"param": config.RAIN_ID, "region": region, "run_hour": h, "window": w.id,
+                                "file": rel, "updated_at": generated_at, "last_run": board["last_run"]})
+    return entries
 
 
 def manifest_models() -> list[schema.ManifestModel]:
@@ -509,6 +545,7 @@ def build_site(*, out_dir: Path | None = None, now: datetime | None = None,
                     write_bytes_atomic(out / rel, data)
                     entries.append({"param": param, "region": region, "run_hour": h, "window": w.id,
                                     "file": rel, "updated_at": generated_at, "last_run": board["last_run"]})
+    entries += _rain_boards(out, now=now, generated_at=generated_at, data_dir=data_dir)
     stations = io.read_stations(data_dir)
     stations_rel = None
     if len(stations):

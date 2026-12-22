@@ -283,12 +283,13 @@ def test_export_files_contract_and_sizes(world):
     assert out == config.data_paths(world).site_build / "data"
     manifest = json.loads((out / "manifest.json").read_text())
     schema.validate_manifest(manifest)
-    assert len(manifest["boards"]) == len(config.PARAM_IDS) * len(config.REGION_IDS) * len(config.RUN_HOURS) * len(config.WINDOWS)
+    per_param = len(config.REGION_IDS) * len(config.RUN_HOURS) * len(config.WINDOWS)
+    assert len(manifest["boards"]) == (len(config.PARAM_IDS) + bool(config.RAIN_BOARDS)) * per_param
     for b in manifest["boards"]:
         raw = (out / b["file"]).read_bytes()
         assert json_export.digest(raw) == b["file"].rsplit(".", 2)[1]
         board = json.loads(raw)
-        schema.validate_board(board)
+        (schema.validate_rain_board if b["param"] == config.RAIN_ID else schema.validate_board)(board)
         assert len(raw) < json_export.BOARD_SIZE_TARGET
     files = sorted(p.name for p in (out / "boards").glob("*.json"))
     assert len(files) == len(manifest["boards"])

@@ -106,16 +106,18 @@ def check_accumulation(keys: Mapping[str, Any], *, start: int, end: int, what: s
         raise ValueError(f"{what}: not a {start}-{end} h accumulation: " + "; ".join(problems))
 
 
-def noaa_total(session: Any, grib_url: str, idx_url: str, step: int, *, run: datetime) -> tuple[Any, str, Any]:
-    """The 'APCP:surface 0-<step> hour acc' record of a GFS or AIGFS step file (the total since the start;
-    at +6 h the 6 h record and the total are both 0-6 h, so the last of them is taken). Returns the decoded
-    message, its source URL with the byte range, and the .idx record."""
+def noaa_total(session: Any, grib_url: str, idx_url: str, step: int, *, run: datetime,
+               start: int = 0) -> tuple[Any, str, Any]:
+    """The 'APCP:surface <start>-<step> hour acc' record of a GFS or AIGFS step file: with start 0 the total
+    since the start (at +6 h the 6 h record and the total are both 0-6 h, so the last of them is taken),
+    with start step - 6 the 6 h record. Returns the decoded message, its source URL with the byte range, and
+    the .idx record."""
     from mlb.util import grib
 
     hits = grib.select_noaa(grib.parse_noaa_idx(session.get_text(idx_url)), ["APCP:surface"], kinds=["acc"],
-                            start_h=0, end_h=step)
+                            start_h=start, end_h=step)
     if not hits:
-        raise ValueError(f"{idx_url}: no APCP:surface 0-{step} h record")
+        raise ValueError(f"{idx_url}: no APCP:surface {start}-{step} h record")
     rec = hits[-1]
     msgs = grib.read_messages(session.fetch_ranges(grib_url, [rec.byte_range])[0])
     if len(msgs) != 1:
@@ -126,7 +128,7 @@ def noaa_total(session: Any, grib_url: str, idx_url: str, step: int, *, run: dat
             or k.get("dataTime") is None or int(k["dataTime"]) != run.hour * 100 or k.get("gridType") != "regular_ll":
         raise ValueError(f"{grib_url}: APCP record decoded as {k.get('shortName')!r} {k.get('dataDate')} "
                          f"{k.get('dataTime')} {k.get('gridType')!r}")
-    check_accumulation(k, start=0, end=step, what=grib_url)
+    check_accumulation(k, start=start, end=step, what=grib_url)
     src = f"{grib_url}#bytes={rec.start}-{'' if rec.end is None else rec.end}"
     return msgs[0], src, rec
 
@@ -157,8 +159,26 @@ def _marker_path(model_id: str, run: datetime, data_dir: Path | None = None) -> 
     return config.data_paths(data_dir).fc_rain / model_id / f"{io.run_tag(run)}.failed.json"
 
 
+def _method_path(model_id: str, run: datetime, data_dir: Path | None = None) -> Path:
+    """How the file was made, when config.RAIN_METHOD names a method for the model."""
+    return config.data_paths(data_dir).fc_rain / model_id / f"{io.run_tag(run)}.method.json"
+
+
+def _method_ok(model_id: str, run: datetime, data_dir: Path | None) -> bool:
+    want = config.RAIN_METHOD.get(model_id)
+    if want is None:
+        return True
+    try:
+        with open(_method_path(model_id, run, data_dir), encoding="utf-8") as f:
+            return json.load(f).get("method") == want
+    except (OSError, ValueError):
+        return False
+
+
 def rain_exists(model_id: str, run: datetime, data_dir: Path | None = None) -> bool:
-    return rain_path(model_id, run, data_dir).exists()
+    """A rain file made by the model's current method (config.RAIN_METHOD); an older one counts as missing,
+    so the next pass fetches it again and the score leaves it out until then."""
+    return rain_path(model_id, run, data_dir).exists() and _method_ok(model_id, run, data_dir)
 
 
 def list_rain_runs(model_id: str, data_dir: Path | None = None) -> list[datetime]:
@@ -213,6 +233,8 @@ def fetch_rain_and_store(model_id: str, run: datetime, *, fetcher: Any = None, s
     path = write_rain(df, data_dir)
     if fetcher.provenance_records:
         io.write_json_atomic(fetcher.provenance_records, path.with_suffix(".prov.json"))
+    if model_id in config.RAIN_METHOD:
+        io.write_json_atomic({"method": config.RAIN_METHOD[model_id]}, _method_path(model_id, run, data_dir))
     _marker_path(model_id, run, data_dir).unlink(missing_ok=True)
     log.info("%s %s: %d rain rows -> %s", model_id, io.run_tag(run), len(df), path)
     return path

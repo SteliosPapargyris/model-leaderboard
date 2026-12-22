@@ -415,6 +415,9 @@ class ManifestParam(TypedDict):
     shown: list[str]              # extra columns: "bias", "mae", "activity", "large_err_share"
     large_error: float | None     # threshold of the large-error share, in ``unit``
     models: list[str]             # model ids on this board (config.models_for_param)
+    kind: NotRequired[str]        # "rain" for the 24 h precipitation boards (RainBoard); absent otherwise
+    leads: NotRequired[dict[str, list[int]]]  # rain: window-end leads per run hour, {"00": [30, ...]}
+    thresholds_mm: NotRequired[list[float]]   # rain: event thresholds
 
 
 class ManifestRegion(TypedDict):
@@ -601,6 +604,7 @@ MANIFEST_EXAMPLE: Manifest = {
 }
 
 _MANIFEST_KEYS = tuple(Manifest.__annotations__)
+_PARAM_OPTIONAL = ("kind", "leads", "thresholds_mm")   # NotRequired is lost under postponed annotations
 _BOARD_OPTIONAL = ("notes", "demo", "runs_in_window", "lead_runs")
 _BOARD_KEYS = tuple(k for k in Board.__annotations__ if k not in _BOARD_OPTIONAL)
 _BOARD_MODEL_KEYS = tuple(BoardModel.__annotations__)
@@ -644,6 +648,52 @@ def validate_board(board: Mapping[str, Any], *, leads: Iterable[int] | None = tu
                 raise SchemaError(f"board.models[{m['model']}].rank: bad rank {r!r}")
 
 
+#: Per-lead numbers of a model on a rain board (mlb.export.rain_board), with their decimals: ETS, frequency bias
+#: and SEDI at each threshold of config.RAIN_THRESHOLDS_MM, the ETS difference from the reference with its
+#: interval, and the mean forecast 24 h total in mm.
+RAIN_DECIMALS: Mapping[str, int] = {
+    **{f"ets{t:g}": 3 for t in config.RAIN_THRESHOLDS_MM}, **{f"fbi{t:g}": 2 for t in config.RAIN_THRESHOLDS_MM},
+    **{f"sedi{t:g}": 3 for t in config.RAIN_THRESHOLDS_MM},
+    "ets_diff": 3, "ets_diff_lo": 3, "ets_diff_hi": 3, "mean_fc": 2}
+RAIN_QC_NAMES: tuple[str, ...] = ("gross", "inconsistent", "unsupported")
+_RAIN_BOARD_KEYS = ("schema_version", "param", "region", "run_hour", "window", "window_days", "ranked", "unit",
+                    "rank_metric", "reference_model", "generated_at", "first_run", "last_run", "leads",
+                    "thresholds_mm", "cases", "events", "mean_obs", "runs_expected", "provisional_runs",
+                    "qc_rejected", "models", "demo", "runs_in_window", "lead_runs")
+_RAIN_PER_LEAD_MODEL = ("rank", *RAIN_DECIMALS, "runs", "in_sample")
+
+
+def validate_rain_board(board: Mapping[str, Any]) -> None:
+    """Structural check of a rain board object (24 h precipitation)."""
+    _need_keys(board, _RAIN_BOARD_KEYS, "rain board")
+    extra = set(board) - set(_RAIN_BOARD_KEYS) - {"notes"}
+    if extra:
+        raise SchemaError(f"rain board: unexpected keys {sorted(extra)}")
+    if board["param"] != config.RAIN_ID or board["region"] not in config.REGIONS:
+        raise SchemaError("rain board: wrong param or unknown region")
+    if list(board["leads"]) != list(config.rain_leads(int(board["run_hour"]))):
+        raise SchemaError("rain board: leads differ from config.rain_leads")
+    n = len(board["leads"])
+    for key in ("cases", "mean_obs", "runs_expected", "provisional_runs", "lead_runs"):
+        if len(board[key]) != n:
+            raise SchemaError(f"rain board.{key}: {len(board[key])} entries for {n} leads")
+    if sorted(board["events"]) != sorted(f"{t:g}" for t in config.RAIN_THRESHOLDS_MM) or \
+            any(len(v) != n for v in board["events"].values()):
+        raise SchemaError("rain board.events: one list per threshold, one entry per lead")
+    if set(board["qc_rejected"]) != set(RAIN_QC_NAMES):
+        raise SchemaError("rain board.qc_rejected: keys differ from RAIN_QC_NAMES")
+    for m in board["models"]:
+        _need_keys(m, ("model", "ranked", "version_break", *_RAIN_PER_LEAD_MODEL), f"rain board.models[{m.get('model')}]")
+        if m["model"] not in config.RAIN_MODEL_IDS:
+            raise SchemaError(f"rain board: model {m['model']!r} has no rain")
+        for key in _RAIN_PER_LEAD_MODEL:
+            if len(m[key]) != n:
+                raise SchemaError(f"rain board.models[{m['model']}].{key}: {len(m[key])} entries for {n} leads")
+        for r in m["rank"]:
+            if r is not None and not re.fullmatch(r"\d+=?", r):
+                raise SchemaError(f"rain board.models[{m['model']}].rank: bad rank {r!r}")
+
+
 def validate_manifest(manifest: Mapping[str, Any]) -> None:
     """Structural check of a manifest object."""
     _need_keys(manifest, _MANIFEST_KEYS, "manifest")
@@ -658,4 +708,4 @@ def validate_manifest(manifest: Mapping[str, Any]) -> None:
     for m in manifest["models"]:
         _need_keys(m, ManifestModel.__annotations__, "manifest.models[]")
     for p in manifest["params"]:
-        _need_keys(p, ManifestParam.__annotations__, "manifest.params[]")
+        _need_keys(p, [k for k in ManifestParam.__annotations__ if k not in _PARAM_OPTIONAL], "manifest.params[]")

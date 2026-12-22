@@ -260,27 +260,29 @@ class AigfsFetcher(Fetcher):
         return out, srcs
 
     def fetch_rain(self, run: datetime, stations: pd.DataFrame) -> pd.DataFrame:
-        """24 h rain windows of one run (mlb.fc.rain): the sfc files' APCP totals since the start
-        ('0-30 hour acc', kg m**-2, probed 22 Dec 2026) at each window's start and end step. The total is
-        the last record of a file, so its range is open at the file end."""
+        """24 h rain windows of one run (mlb.fc.rain): the sum of the four 6 h APCP records ('24-30 hour acc',
+        kg m**-2) of each window. Not the totals since the start ('0-30 hour acc'), which GFS windows use:
+        on the 22 Dec 2026 00 UTC run, AIGFS's total at +30 h minus its total at +24 h differed from its own
+        24-30 h record by up to 3.4 mm (correlation 0.9997), and on the first server pass 74 to 733 of
+        11,670 stations per window came out below -0.5 mm from the totals, while no 6 h record was negative."""
         from mlb.fc import rain
 
         run = run.astimezone(timezone.utc)
         ends = rain.window_leads(self.model_id, run.hour)
         st = stations[["station_id", "lat", "lon"]].reset_index(drop=True)
-        totals: dict[int, np.ndarray] = {}
+        buckets: dict[int, np.ndarray] = {}
         srcs: dict[int, str] = {}
         lookup: PointLookup | None = None
-        for step in rain.boundary_steps(ends):
+        for step in rain.bucket_steps(ends, bucket_h=6):
             url = sfc_url(run, step)
-            msg, srcs[step], rec = rain.noaa_total(self.session, url, url + ".idx", step, run=run)
+            msg, srcs[step], rec = rain.noaa_total(self.session, url, url + ".idx", step, run=run, start=step - 6)
             self.record(url=url, byte_range=[rec.start, rec.end], sha256=msg.sha256, field="precip", lead_h=int(step),
                         grib={k: _plain(msg.keys.get(k)) for k in ("shortName", "units", "stepRange", "dataDate",
                                                                     "dataTime", "Ni", "Nj")})
             lookup = self.lookup(RegularGrid.from_grib_keys(msg.keys), st)
             assert msg.values is not None
-            totals[step] = to_archive_units("precip", lookup.values(msg.values), str(msg.keys.get("units")))
-        return rain.rain_rows(self.model_id, run, lookup, rain.windows_from_totals(totals, ends),
+            buckets[step] = to_archive_units("precip", lookup.values(msg.values), str(msg.keys.get("units")))
+        return rain.rain_rows(self.model_id, run, lookup, rain.windows_from_buckets(buckets, ends, bucket_h=6),
                               {e: srcs[e] for e in ends})
 
     def fetch_run(self, run: datetime, stations: pd.DataFrame, leads: Sequence[int] | None = None) -> pd.DataFrame:

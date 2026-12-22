@@ -1,0 +1,173 @@
+"""24 h rain scoring (mlb.score.rain) and rain boards (mlb.export.rain_board), with answers worked out by hand.
+
+The example: ten stations, every window the same totals OBS (mm). IFS forecasts them exactly, GFS half of
+them, AIFS 1.5 mm more. At 1 mm (6 events in 10):
+  IFS  a 6, b 0, c 0: a_r = 6 x 6 / 10 = 3.6, ETS = (6 - 3.6) / (6 - 3.6) = 1
+  GFS  forecasts 0.5 at station 9 (observed 1.0): a 5, b 0, c 1: a_r = 5 x 6 / 10 = 3, ETS = 2 / 3, FBI 5 / 6
+  AIFS every station at 1.5 mm or more: a 6, b 4, c 0: a_r = 10 x 6 / 10 = 6, ETS = 0, FBI 10 / 6
+At 10 mm (3 events): IFS 1; GFS hits only the 60 mm (30 forecast): a 1, c 2, a_r = 0.3, ETS = 0.7 / 2.7;
+AIFS 1. ETS keeps its value when every count is multiplied by the same number, so days and leads summed
+give the same scores.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mlb import config, io, schema
+from mlb.export import rain_board
+from mlb.fc import rain as fc_rain
+from mlb.score import rain as srain
+from tests.test_score_known import stations_frame
+
+OBS = [0.0, 0.5, 2.0, 12.0, 60.0, 0.0, 3.0, 0.0, 15.0, 1.0]
+IDS = [f"S:{10000 + i}" for i in range(10)] + ["S:10010", "S:10011"]   # the last two fail checks
+FORECAST = {"ifs025": lambda o: o, "gfs025": lambda o: 0.5 * o, "aifs_single": lambda o: o + 1.5}
+RUNS = [datetime(2026, 12, d, 0, tzinfo=timezone.utc) for d in range(1, 14)]
+NOW = datetime(2026, 12, 23, 9, tzinfo=timezone.utc)
+#: Every lead of a 5-day window inside the 13 runs: +30 h holds 9 to 13 Dec, +222 h 1 to 5 Dec.
+BOARD_NOW = datetime(2026, 12, 14, 9, tzinfo=timezone.utc)
+
+
+def _obs_rows(sid: str, end: datetime, period: float, values: list[float]) -> list[dict]:
+    k = int(24 // period)
+    return [{"station_id": sid, "obs_time": end - timedelta(hours=period * i), "variable": "precip",
+             "value": float(v), "period_h": period, "source": "SYNOP", "source_detail": "dwd_synop_bufr",
+             "flags": 0, "message_hash": f"{abs(hash((sid, end, period, i))):016x}"}
+            for i, v in zip(range(k), values)]
+
+
+def _write_case(data_dir) -> None:
+    st = stations_frame(ids=IDS, europe=[True] * 6 + [False] * 6, greece=[True] * 3 + [False] * 9)
+    io.write_stations(st, data_dir)
+    ends = sorted({r + timedelta(hours=lead) for r in RUNS for lead in config.rain_leads(0)})
+    rows = []
+    for end in ends:
+        for sid, v in zip(IDS, OBS):
+            rows += _obs_rows(sid, end, 24.0, [v])
+        rows += _obs_rows("S:10010", end, 24.0, [1469.9])                  # gross
+        rows += _obs_rows("S:10011", end, 24.0, [0.0])                     # inconsistent with its 12 h totals
+        rows += _obs_rows("S:10011", end, 12.0, [1.0, 2.0])
+    io.write_obs(schema.validate_frame(pd.DataFrame(rows), schema.OBS), data_dir)
+    truth = dict(zip(IDS, OBS + [1469.9, 0.0]))
+    for model, f in FORECAST.items():
+        for run in RUNS:
+            out = []
+            for lead in config.model_rain_leads(model, 0):
+                for sid in IDS:
+                    out.append({"model": model, "model_version": None, "run_init": run, "lead_h": lead,
+                                "valid_time": run + timedelta(hours=lead), "station_id": sid, "variable": "precip",
+                                "value": f(truth[sid]), "accum_h": 24.0, "cell_lat": 40.0, "cell_lon": 20.0,
+                                "cell_elev_m": None, "source_url": "https://example.invalid/r", "retrieved_at": run})
+            fc_rain.write_rain(schema.validate_frame(pd.DataFrame(out), schema.FC), data_dir)
+
+
+@pytest.fixture
+def scored(data_dir):
+    _write_case(data_dir)
+    n = srain.rain_score_runs(now=NOW, data_dir=data_dir)
+    return data_dir, n
+
+
+def test_scores_known_answer():
+    assert srain.ets(6, 0, 0, 10) == pytest.approx(1.0)
+    assert srain.ets(5, 0, 1, 10) == pytest.approx(2 / 3)
+    assert srain.ets(6, 4, 0, 10) == pytest.approx(0.0)
+    assert srain.ets(1, 0, 2, 10) == pytest.approx(0.7 / 2.7)
+    assert srain.frequency_bias(5, 0, 1) == pytest.approx(5 / 6)
+    # SEDI with H = 10 / 15 and F = 5 / 85, from its formula
+    h, f = 10 / 15, 5 / 85
+    want = (np.log(f) - np.log(h) - np.log(1 - f) + np.log(1 - h)) / (np.log(f) + np.log(h) + np.log(1 - f) + np.log(1 - h))
+    assert srain.sedi(10, 5, 5, 100) == pytest.approx(want)
+    assert np.isnan(srain.sedi(6, 0, 0, 10))                     # F = 0: undefined
+    assert np.isnan(srain.ets(0, 0, 0, 0))
+
+
+def test_truth_prefers_24h_never_mixes_and_flags():
+    end = datetime(2026, 12, 20, 6, tzinfo=timezone.utc)
+    rows = (_obs_rows("S:1", end, 24.0, [5.0]) + _obs_rows("S:1", end, 12.0, [2.0, 3.0])       # agree: 24 h used
+            + _obs_rows("S:2", end, 6.0, [1.0, 1.0, 1.0, 1.0])                                # four 6 h parts
+            + _obs_rows("S:3", end, 12.0, [4.0]) + _obs_rows("S:3", end - timedelta(hours=12), 6.0, [1.0, 1.0])  # mixed
+            + _obs_rows("S:4", end, 24.0, [0.0]) + _obs_rows("S:4", end, 12.0, [0.0, 3.0])       # 3 mm apart
+            + _obs_rows("S:5", end, 24.0, [1469.9]))
+    obs = pd.DataFrame(rows)[["station_id", "obs_time", "period_h", "value"]]
+    t = srain.rain_truth(obs, [end]).set_index("station_id")
+    assert t.loc["S:1", ["obs", "truth", "qc"]].tolist() == [5.0, "24h", 0]
+    assert t.loc["S:2", ["obs", "truth", "qc"]].tolist() == [4.0, "4x6h", 0]
+    assert "S:3" not in t.index                                   # a 12 h and two 6 h totals are never mixed
+    assert t.loc["S:4", "qc"] == srain.RAIN_QC["inconsistent"]
+    assert t.loc["S:5", "qc"] == srain.RAIN_QC["gross"]
+
+
+def test_unsupported_needs_a_neighbour_or_a_model():
+    end = pd.Timestamp("2026-12-20 06:00Z")
+    st = pd.DataFrame({"station_id": ["S:1", "S:2", "S:3"], "lat": [39.6, 39.9, 39.6], "lon": [66.9, 67.3, 60.0],
+                       "is_europe": False, "is_greece": False})
+    truth = pd.DataFrame({"station_id": ["S:1", "S:2", "S:3"], "valid_time": end, "obs": [690.0, 0.2, 150.0],
+                          "truth": "2x12h", "qc": np.int8(0)})
+    truth["nb_max"] = srain._neighbour_max(truth, st)
+    assert truth["nb_max"].tolist()[:1] == [0.2] and np.isnan(truth["nb_max"][2])   # S:3 is 600 km away
+    run = pd.Timestamp("2026-12-19 00:00Z")
+    fc = pd.DataFrame({"model": ["a", "b"] * 3, "run_init": run, "lead_h": 30, "valid_time": end,
+                       "station_id": ["S:1", "S:1", "S:2", "S:2", "S:3", "S:3"],
+                       "value": [1.0, 2.0, 0.0, 0.0, 10.0, 16.0]})
+    p = srain.build_rain_pairs(fc, truth, st).drop_duplicates("station_id").set_index("station_id")["qc"]
+    assert p["S:1"] == srain.RAIN_QC["unsupported"]               # 690 mm: neighbour 0.2 mm, wettest model 2 mm
+    assert p["S:2"] == 0
+    assert p["S:3"] == 0                                          # 150 mm: one model gives 16 mm, over a tenth
+
+
+def test_rain_score_end_to_end(scored):
+    data_dir, n = scored
+    pairs = pd.read_parquet(srain.pairs_rain_path(RUNS[0], data_dir))
+    assert n > 0 and len(pairs) == 3 * 12 * len(config.rain_leads(0))
+    assert set(pairs.loc[pairs["qc"] == 0, "station_id"]) == set(IDS[:10])
+    sums = srain.read_rain_sums(RUNS[0].date(), RUNS[-1].date(), data_dir)
+    g = sums.loc[(sums["region"] == "global") & (sums["threshold_mm"] == 1.0) & (sums["lead_h"] == 30)
+                 & (sums["date"] == RUNS[0].date())].set_index("model")
+    assert g.loc["ifs025", ["n", "hits", "false_alarms", "misses"]].tolist() == [10, 6, 0, 0]
+    assert g.loc["gfs025", ["n", "hits", "false_alarms", "misses"]].tolist() == [10, 5, 0, 1]
+    assert g.loc["aifs_single", ["n", "hits", "false_alarms", "misses"]].tolist() == [10, 6, 4, 0]
+    assert g.loc["ifs025", ["rej_gross", "rej_inconsistent", "rej_unsupported"]].tolist() == [1, 1, 0]
+    e = sums.loc[(sums["region"] == "europe") & (sums["threshold_mm"] == 1.0) & (sums["lead_h"] == 30)
+                 & (sums["date"] == RUNS[0].date())]
+    assert (e["n"] == 6).all()
+    # a second pass with nothing new writes nothing
+    assert srain.rain_score_runs(now=NOW, data_dir=data_dir) == 0
+
+
+def test_rain_board_ranks_on_ets(scored):
+    data_dir, _ = scored
+    sums = srain.read_rain_sums(RUNS[0].date(), RUNS[-1].date(), data_dir)
+    w = config.WindowSpec("5d", 5, True, "5 days")
+    b = rain_board.build_rain_board(sums, region="global", run_hour=0, window=w, now=BOARD_NOW, generated_at="x")
+    schema.validate_rain_board(b)
+    assert not b["demo"] and b["ranked"]
+    m = {x["model"]: x for x in b["models"]}
+    i = b["leads"].index(222)
+    assert b["runs_in_window"] == 5 and b["lead_runs"][i] == ["2026-12-01", "2026-12-05"]
+    assert b["cases"][i] == 5 * 10 and b["events"]["1"][i] == 5 * 6 and b["events"]["10"][i] == 5 * 3
+    assert m["ifs025"]["ets1"][i] == pytest.approx(1.0)
+    assert m["gfs025"]["ets1"][i] == pytest.approx(2 / 3, abs=1e-3)
+    assert m["aifs_single"]["ets1"][i] == pytest.approx(0.0, abs=1e-3)
+    assert m["gfs025"]["ets10"][i] == pytest.approx(0.7 / 2.7, abs=1e-3)
+    assert m["gfs025"]["fbi1"][i] == pytest.approx(5 / 6, abs=0.01)
+    assert m["gfs025"]["ets_diff"][i] == pytest.approx(2 / 3 - 1, abs=1e-3)
+    assert [m[k]["rank"][i] for k in ("ifs025", "gfs025", "aifs_single")] == ["1", "2", "3"]
+    assert m["icon"]["ranked"] is False and m["icon"]["ets1"][i] is None
+    assert b["qc_rejected"] == {"gross": 9 * 5, "inconsistent": 9 * 5, "unsupported": 0}
+    assert b["mean_obs"][i] == pytest.approx(np.mean(OBS), abs=0.01)
+
+
+def test_rain_board_is_a_demo_until_the_window_is_full(scored):
+    data_dir, _ = scored
+    sums = srain.read_rain_sums(RUNS[0].date(), RUNS[-1].date(), data_dir)
+    w = config.WINDOWS[0]                                         # 30 days: 13 runs only
+    b = rain_board.build_rain_board(sums, region="global", run_hour=0, window=w, now=NOW, generated_at="x")
+    schema.validate_rain_board(b)
+    assert b["demo"] and not b["ranked"] and all(r is None for x in b["models"] for r in x["rank"])
+    assert "Demo, not ranked" in b["notes"][0]

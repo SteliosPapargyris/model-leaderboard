@@ -71,7 +71,7 @@ def test_manifest_contract(site):
     assert manifest["reference_model"] == "ifs025" and manifest["leads"] == list(config.LEADS)
     assert manifest["default"] == {"param": "t2m", "region": "global", "run_hour": 0, "window": "30d", "lead_h": 72}
     assert [m["id"] for m in manifest["models"]] == list(config.MODEL_IDS)
-    assert len(manifest["boards"]) == 48
+    assert len(manifest["boards"]) == 48 + (12 if config.RAIN_BOARDS else 0)   # 12 rain boards
     # claim ids never reach the page
     text = json.dumps(manifest)
     assert "[ai-" not in text and "[nwp-" not in text and "[obs-" not in text
