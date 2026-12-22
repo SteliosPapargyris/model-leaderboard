@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Methodology - Weather model leaderboard</title>
-<meta name="description" content="How the weather model leaderboard scores forecasts against station observations: truth sources, matching, height correction, quality control, windows, intervals, ties and data credits.">
+<meta name="description" content="How the weather model leaderboard scores forecasts against station observations: truth sources, matching, height correction, quality control, windows, intervals, ties, 24 h rain and data credits.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -14,7 +14,7 @@
     <a class="name" href="index.html">Weather model leaderboard</a>
     <nav aria-label="Pages">
       <a href="index.html">Leaderboard</a>
-      <a href="index.html#lead-time">Error by lead time</a>
+      <a href="index.html#lead-time">By lead time</a>
       <a href="index.html#scorecard">Scorecard</a>
       <a href="methodology.html" aria-current="page">Methodology</a>
       <a href="#credits">Data credits</a>
@@ -39,6 +39,7 @@
       <li><a href="#intervals">Intervals</a></li>
       <li><a href="#ties">Ranking and ties</a></li>
       <li><a href="#rmse-caveat">The RMSE caveat</a></li>
+      <li><a href="#rain">24 h rain</a></li>
       <li><a href="#labels">Model labels</a></li>
       <li><a href="#breaks">Break log</a></li>
       <li><a href="#tests">Known-answer tests</a></li>
@@ -151,21 +152,40 @@
     <li><strong>Large-error share:</strong> the share of cases with an error above 5 K (temperature), 4 m/s (wind) or 5 hPa (pressure).</li>
   </ul>
 
+  <h2 id="rain">24 h rain</h2>
+  <p>Rain is scored by events, not by RMSE: a 24 h total of at least 1, 10 or 50 mm. Rain, snow and hail count as water.</p>
+  <ul>
+    <li><strong>The 24 hours to 06 UTC,</strong> the time most SYNOP stations report their day's total: from 12 UTC on 19 December to 06 UTC on 20 December 2026, 1,524 stations sent a 24 h total at 06 UTC, against 622 at 12 UTC, 439 at 18 UTC and 593 at 00 UTC.</li>
+    <li><strong>Lead time</strong> is the end of the 24 hours: +30 h (from +6 h) to +222 h for 00 UTC runs, +42 h to +234 h for 12 UTC runs. ICON and AICON stop at +174 h for 00 UTC runs and +162 h for 12 UTC runs, the last 24 hours before their +180 h.</li>
+    <li><strong>Truth:</strong> each SYNOP station's own totals: its 24 h total, else its two 12 h totals, else its four 6 h totals, never a mix of lengths. METAR reports are not used for rain. A trace counts as 0.</li>
+    <li><strong>Forecasts</strong> at the nearest native grid point, with no height correction. IFS, AIFS, GFS, ICON and AICON give totals since the start of the run, so a window is the end total minus the start total. GEM GDPS gives 24 h totals. AIGFS and CIRA GraphCast give 6 h totals, summed by four: the totals since the start in the AIGFS files differ from its own 6 h totals by up to 3.4 mm. GEML has no rain. Packing noise between &#8722;0.5 and 0 mm counts as 0; a window below &#8722;0.5 mm is left out.</li>
+    <li><strong>Quality control,</strong> counted under the board: a total outside 0 to 1000 mm; a station whose own totals for the same 24 hours disagree by more than 2 mm and 25 %; a total of 100 mm or more that no station within 150 km and no model forecast reaches a tenth of.</li>
+    <li><strong>Common sample:</strong> in each run, a station counts at a lead time only when every model there has a forecast for it.</li>
+  </ul>
+  <p>From the hits a (forecast and observed), false alarms b (forecast only), misses c (observed only) and correct negatives d, summed over the window:</p>
+  <ul>
+    <li><strong>ETS</strong> = (a &#8722; a<sub>r</sub>) / (a + b + c &#8722; a<sub>r</sub>), with a<sub>r</sub> = (a + b)(a + c) / n, the hits chance would give. 1 is perfect, 0 no better than chance.</li>
+    <li><strong>Frequency bias</strong> = (a + b) / (a + c). 1 is best.</li>
+    <li><strong>SEDI</strong> = (ln F &#8722; ln H &#8722; ln(1 &#8722; F) + ln(1 &#8722; H)) / (ln F + ln H + ln(1 &#8722; F) + ln(1 &#8722; H)), with H = a / (a + c) and F = b / (b + d). Shown for rare events such as 50 mm in a day.</li>
+    <li><strong>Rank by ETS at 1 mm,</strong> with the same windows, intervals and ties as the other boards. "vs IFS 0.25" is the difference in ETS at 1 mm: positive is better.</li>
+  </ul>
+  <p>ETS and frequency bias as defined by the WWRP/WGNE Joint Working Group on Forecast Verification Research. <strong>Snow:</strong> gauges catch less snow than falls, more so in wind, so on snowy days the observed totals are too low and the models look too wet.</p>
+
   <h2 id="labels">Model labels</h2>
   <p>"Starts from" is the analysis a run starts from. Where the sources read so far do not name it, the page says "unconfirmed". Models that start from the same analysis are not independent at short range.</p>
   <div class="table-wrap">
   <table>
     <thead><tr><th scope="col">Model</th><th scope="col">Kind</th><th scope="col">From</th><th scope="col">Starts from</th><th scope="col" class="num">Output step</th><th scope="col" class="num">Last lead, 00 and 12 UTC</th><th scope="col">Boards</th></tr></thead>
     <tbody>
-      <tr><td>IFS 0.25</td><td>NWP</td><td>ECMWF</td><td>own</td><td class="num">6 h used</td><td class="num">360 h</td><td>T, Td, wind, pressure</td></tr>
-      <tr><td>AIFS Single</td><td>AI</td><td>ECMWF</td><td>IFS</td><td class="num">6 h</td><td class="num">360 h</td><td>T, Td, wind, pressure</td></tr>
-      <tr><td>GFS 0.25</td><td>NWP</td><td>NOAA NCEP</td><td>own</td><td class="num">6 h used</td><td class="num">384 h</td><td>T, Td, wind, pressure</td></tr>
-      <tr><td>AIGFS</td><td>AI</td><td>NOAA NCEP</td><td>GFS, unconfirmed</td><td class="num">6 h</td><td class="num">384 h</td><td>T, wind, pressure</td></tr>
-      <tr><td>ICON</td><td>NWP</td><td>DWD</td><td>own</td><td class="num">6 h used</td><td class="num">180 h</td><td>T, Td, wind, pressure</td></tr>
-      <tr><td>AICON</td><td>AI</td><td>DWD</td><td>ICON, unconfirmed</td><td class="num">6 h used</td><td class="num">180 h</td><td>T, Td from humidity, wind, pressure</td></tr>
-      <tr><td>GEM GDPS</td><td>NWP</td><td>ECCC</td><td>own</td><td class="num">6 h used</td><td class="num">240 h</td><td>T, Td, wind, pressure</td></tr>
+      <tr><td>IFS 0.25</td><td>NWP</td><td>ECMWF</td><td>own</td><td class="num">6 h used</td><td class="num">360 h</td><td>T, Td, wind, pressure, rain</td></tr>
+      <tr><td>AIFS Single</td><td>AI</td><td>ECMWF</td><td>IFS</td><td class="num">6 h</td><td class="num">360 h</td><td>T, Td, wind, pressure, rain</td></tr>
+      <tr><td>GFS 0.25</td><td>NWP</td><td>NOAA NCEP</td><td>own</td><td class="num">6 h used</td><td class="num">384 h</td><td>T, Td, wind, pressure, rain</td></tr>
+      <tr><td>AIGFS</td><td>AI</td><td>NOAA NCEP</td><td>GFS, unconfirmed</td><td class="num">6 h</td><td class="num">384 h</td><td>T, wind, pressure, rain</td></tr>
+      <tr><td>ICON</td><td>NWP</td><td>DWD</td><td>own</td><td class="num">6 h used</td><td class="num">180 h</td><td>T, Td, wind, pressure, rain</td></tr>
+      <tr><td>AICON</td><td>AI</td><td>DWD</td><td>ICON, unconfirmed</td><td class="num">6 h used</td><td class="num">180 h</td><td>T, Td from humidity, wind, pressure, rain</td></tr>
+      <tr><td>GEM GDPS</td><td>NWP</td><td>ECCC</td><td>own</td><td class="num">6 h used</td><td class="num">240 h</td><td>T, Td, wind, pressure, rain</td></tr>
       <tr><td>GEML</td><td>AI</td><td>ECCC</td><td>GDPS, unconfirmed</td><td class="num">6 h</td><td class="num">240 h</td><td>T, wind, pressure</td></tr>
-      <tr><td>CIRA GraphCast GFS start</td><td>AI</td><td>CIRA and NOAA-GSL</td><td>GFS</td><td class="num">6 h</td><td class="num">240 h</td><td>T, wind, pressure</td></tr>
+      <tr><td>CIRA GraphCast GFS start</td><td>AI</td><td>CIRA and NOAA-GSL</td><td>GFS</td><td class="num">6 h</td><td class="num">240 h</td><td>T, wind, pressure, rain</td></tr>
     </tbody>
   </table>
   </div>
@@ -221,6 +241,7 @@
     <thead><tr><th scope="col">Method version</th><th scope="col">Change</th></tr></thead>
     <tbody>
       <tr><td>1</td><td>First version: the method described on this page.</td></tr>
+      <tr><td>1</td><td>23 December 2026: 24 h rain boards, scored on events of 1, 10 and 50 mm against SYNOP totals and ranked on ETS at 1 mm, as described under 24 h rain.</td></tr>
       <tr><td>1</td><td>23 December 2026: availability is judged per report type, only at the times our archive holds it. Before, SYNOP stations were judged on days before our SYNOP archive began and most failed; the past 31 days were scored again.</td></tr>
     </tbody>
   </table>

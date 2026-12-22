@@ -30,7 +30,7 @@ only); correct negatives d = n - a - b - c. Over a window the counts are summed,
   ETS  = (a - a_r) / (a + b + c - a_r), a_r = (a + b)(a + c) / n            (equitable threat score)
   FBI  = (a + b) / (a + c)                                                   (frequency bias)
   SEDI = (ln F - ln H - ln(1 - F) + ln(1 - H)) / (ln F + ln H + ln(1 - F) + ln(1 - H)),
-         H = a / (a + c), F = b / (b + d)            (Ferro and Stephenson 2011; dossier 6.1)
+         H = a / (a + c), F = b / (b + d)                                   (dossier 6.1)
 
 ETS 1 is perfect, 0 no better than chance; FBI 1 means the event is forecast as often as it happens. The
 board ranks on ETS at config.RAIN_RANK_THRESHOLD_MM. Ties and the interval against IFS use the same

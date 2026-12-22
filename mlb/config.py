@@ -712,8 +712,8 @@ RAIN_CONSISTENCY_SHARE = 0.25
 RAIN_SUPPORT_MM = 100.0
 RAIN_SUPPORT_KM = 150.0
 RAIN_SUPPORT_SHARE = 0.1
-#: Export the rain boards and show the rain parameter on the page (off until the page can draw them).
-RAIN_BOARDS = False
+#: Export the rain boards and show the rain parameter on the page.
+RAIN_BOARDS = True
 #: Runs the rain score looks at on each pass: the 30-day window plus the longest rain lead (234 h) and a day.
 RAIN_SCORE_DAYS = 41
 #: Models with a precipitation field (probed 22 Dec 2026); GEML has none.

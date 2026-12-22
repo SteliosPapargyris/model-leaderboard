@@ -14,6 +14,14 @@
     { id: 'mae', label: 'MAE' },
     { id: 'bias', label: 'Bias' },
   ];
+  // 24 h rain: scores of events (a total of at least the threshold), higher is better except frequency bias.
+  const RAIN_METRICS = [
+    { id: 'ets1', label: 'ETS ≥ 1 mm' }, { id: 'ets10', label: 'ETS ≥ 10 mm' }, { id: 'ets50', label: 'ETS ≥ 50 mm' },
+    { id: 'sedi10', label: 'SEDI ≥ 10 mm' }, { id: 'sedi50', label: 'SEDI ≥ 50 mm' },
+    { id: 'fbi1', label: 'Freq. bias ≥ 1 mm' }, { id: 'fbi10', label: 'Freq. bias ≥ 10 mm' },
+  ];
+  const RAIN_QC = [['gross', 'Outside 0 to 1000 mm'], ['inconsistent', 'Station totals disagree'],
+    ['unsupported', '100 mm or more, no station or model near it']];
   const SHORT = { t2m: 'Temperature', td2m: 'Dewpoint', wspd10: 'Wind speed', mslp: 'Pressure' };
   const KIND = { AI: 'AI', NWP: 'Physics' };
   // The ranking rule of mlb/export/json_export.build_board: config.MIN_RANKED_MODELS and MODEL_RUN_AVAILABILITY.
@@ -101,6 +109,22 @@
 
   function leadLabel(h) { return '+' + h + ' h' + (h % 24 === 0 ? ', day ' + h / 24 : ''); }
 
+  /** A rain lead time is the end of a 24 h total: "+6 to +30 h". */
+  function rainLeadLabel(h) { return '+' + (h - 24) + ' to +' + h + ' h'; }
+
+  /** The lead time in ``list`` nearest to h (the earlier one on a tie). */
+  function nearestLead(list, h) {
+    let best = list[0];
+    for (const x of list) if (Math.abs(x - h) < Math.abs(best - h)) best = x;
+    return best;
+  }
+
+  /** Sort key of a rain score, smallest first: ETS and SEDI higher is better, frequency bias nearest 1. */
+  function rainKey(id, v) {
+    if (v === null || v === undefined || !isFinite(v)) return Infinity;
+    return id.startsWith('fbi') ? Math.abs(v - 1) : -v;
+  }
+
   /** "Day 3" for whole days, "+78 h" between them. */
   function dayLabel(h) { return h % 24 === 0 ? 'Day ' + h / 24 : '+' + h + ' h'; }
 
@@ -183,7 +207,8 @@
   }
 
   const API = { niceStep, niceTicks, ySpan, fmtNum, fmtPct, fmtInterval, leadIndex, stepLead, leadLabel, dayLabel,
-    orderRows, heatClass, ago, inSample, andList, parseHash, fmtRunDate, fmtUpdated, noticeParts };
+    orderRows, heatClass, ago, inSample, andList, parseHash, fmtRunDate, fmtUpdated, noticeParts, rainLeadLabel,
+    nearestLead, rainKey };
   if (typeof module === 'object' && module.exports) { module.exports = API; return; }
 
   /* ---------------------------------------------------------------- DOM helpers */
@@ -224,7 +249,12 @@
   const model = (id) => byId(M.models, id) || { id, name: id, ic_tag: '', ic_verified: true, kind: '', producer: '' };
   const param = (id) => byId(M.params, id || S.p);
   const windowSpec = () => byId(M.windows, S.w);
-  const metricSpec = () => byId(METRICS, S.m);
+  const isRain = (p) => !!p && p.kind === 'rain';
+  const metrics = () => (isRain(param()) ? RAIN_METRICS : METRICS);
+  const metricSpec = () => byId(metrics(), S.m);
+  // Lead times of the chosen parameter: rain has one per day, the end of each 24 h total, per run hour.
+  const leadsNow = () => (isRain(param()) ? param().leads[pad2(S.run)] : M.leads);
+  const lab = (h) => (isRain(param()) ? rainLeadLabel(h) : leadLabel(h));
   const kindClass = (id) => (model(id).kind === 'AI' ? 'ai' : 'nwp');
   const shortParam = (p) => SHORT[p.id] || p.label;
   const regionLabel = () => byId(M.regions, S.r).label;
@@ -236,9 +266,17 @@
     S.p = byId(M.params, h.p) ? h.p : d.param;
     S.r = byId(M.regions, h.r) ? h.r : d.region;
     S.run = M.run_hours.includes(Number(h.run)) && h.run !== '' ? Number(h.run) : d.run_hour;
-    S.lead = M.leads.includes(Number(h.lead)) ? Number(h.lead) : d.lead_h;
+    S.lead = isFinite(Number(h.lead)) && h.lead !== '' ? Number(h.lead) : d.lead_h;
     S.w = byId(M.windows, h.w) ? h.w : d.window;
-    S.m = byId(METRICS, h.m) ? h.m : param().rank_metric || 'rmse';
+    S.m = h.m || '';
+    fixState();
+  }
+
+  /** Keep the lead time and score valid for the parameter and run (rain has its own of both). */
+  function fixState() {
+    const L = leadsNow();
+    if (!L.includes(S.lead)) S.lead = nearestLead(L, S.lead);
+    if (!byId(metrics(), S.m)) S.m = param().rank_metric || metrics()[0].id;
   }
 
   function writeState() {
@@ -248,6 +286,7 @@
 
   function set(changes) {
     Object.assign(S, changes);
+    fixState();
     writeState();
     render();
   }
@@ -262,14 +301,12 @@
     fill('p', M.params.map((p) => [p.id, p.label]));
     fill('r', M.regions.map((r) => [r.id, r.label, r.rule]));
     fill('run', M.run_hours.map((h) => [h, pad2(h) + ' UTC']));
-    fill('lead', M.leads.map((h) => [h, leadLabel(h)]));
     fill('w', M.windows.map((w) => [w.id, w.days + ' days' + (w.ranked ? '' : ', not ranked')]));
-    fill('m', METRICS.map((m) => [m.id, m.label]));
     for (const k of KEYS) {
       $(k).addEventListener('change', (e) => set({ [k]: k === 'run' || k === 'lead' ? Number(e.target.value) : e.target.value }));
     }
-    $('lead-prev').addEventListener('click', () => set({ lead: stepLead(M.leads, S.lead, -1) }));
-    $('lead-next').addEventListener('click', () => set({ lead: stepLead(M.leads, S.lead, 1) }));
+    $('lead-prev').addEventListener('click', () => set({ lead: stepLead(leadsNow(), S.lead, -1) }));
+    $('lead-next').addEventListener('click', () => set({ lead: stepLead(leadsNow(), S.lead, 1) }));
     const st = $('stations-link');
     if (M.stations_file) st.setAttribute('href', 'data/' + M.stations_file);
     else st.hidden = true;
@@ -280,9 +317,16 @@
   }
 
   function syncControls() {
+    const L = leadsNow();
+    fill('lead', L.map((h) => [h, lab(h)]));
+    fill('m', metrics().map((m) => [m.id, m.label]));
     for (const k of KEYS) $(k).value = String(S[k]);
-    $('lead-prev').disabled = S.lead === M.leads[0];
-    $('lead-next').disabled = S.lead === M.leads[M.leads.length - 1];
+    const step = isRain(param()) ? '24 hours ' : '6 hours ';
+    for (const [id, w, end] of [['lead-prev', 'earlier', L[0]], ['lead-next', 'later', L[L.length - 1]]]) {
+      $(id).disabled = S.lead === end;
+      $(id).title = step + w;
+      $(id).setAttribute('aria-label', step + w);
+    }
   }
 
   function renderStatus() {
@@ -361,6 +405,7 @@
   }
 
   function renderTable(b) {
+    if (isRain(param())) return renderRainTable(b);
     const i = leadIndex(b.leads, S.lead);
     const p = param();
     const ranked = isRanked(b);
@@ -400,7 +445,13 @@
       });
     }
     col('Runs', '', 'num', (m) => el('td', { class: 'num', text: m.runs[i] + '/' + b.runs_expected[i] }), 'Run dates scored in the window');
+    drawRows(b, cols, group, few, ranked);
+    renderAbsent(b, has, (md) => (md.params || []).includes(p.id));
+    $('cases').textContent = (group.length ? 'Shared sample: ' + fmtCount(b.cases[i]) + ' station checks at ' + leadLabel(S.lead) + '. ' : '') +
+      'The newest ' + b.provisional_runs[i] + ' days can still change as late reports come in.';
+  }
 
+  function drawRows(b, cols, group, few, ranked) {
     $('thead').replaceChildren(el('tr', {}, ...cols.map((c) => el('th', { scope: 'col', class: c.cls || null, title: c.title || null },
       c.head, c.unit ? el('span', { class: 'u', text: c.unit }) : null))));
     const tr = (m, isFew) => el('tr', { class: isFew ? 'few' : null }, ...cols.map((c) => c.cell(m)));
@@ -412,7 +463,11 @@
       for (const m of few) body.push(tr(m, true));
     }
     $('tbody').replaceChildren(...body);
+  }
 
+  /** The line under the table: models with no forecast this far ahead, none scored yet, or none of this parameter. */
+  function renderAbsent(b, has, forecasts) {
+    const p = param();
     const ends = [];
     const none = [];
     for (const m of b.models.filter((x) => !has(x))) {
@@ -422,11 +477,54 @@
     }
     const parts = [];
     if (ends.length) parts.push('No forecast this far ahead: ' + andList(ends) + '.');
-    if (none.length) parts.push('No scored days yet at ' + leadLabel(S.lead) + ': ' + andList(none) + '.');
-    const notFc = M.models.filter((md) => !(md.params || []).includes(p.id)).map((md) => md.name);
+    if (none.length) parts.push('No scored days yet at ' + lab(S.lead) + ': ' + andList(none) + '.');
+    const notFc = M.models.filter((md) => !forecasts(md)).map((md) => md.name);
     if (notFc.length) parts.push(andList(notFc) + (notFc.length > 1 ? ' do' : ' does') + ' not forecast ' + p.label.toLowerCase() + '.');
     $('absent').textContent = parts.join(' ');
-    $('cases').textContent = (group.length ? 'Shared sample: ' + fmtCount(b.cases[i]) + ' station checks at ' + leadLabel(S.lead) + '. ' : '') +
+  }
+
+  function rainVsCell(m, b, i) {
+    if (m.model === b.reference_model) return el('td', { class: 'num u', text: 'ref.', title: refName(b) + ' is the reference model' });
+    const d = m.ets_diff[i];
+    if (d === null || d === undefined) return el('td', { class: 'num', text: DASH });
+    const lo = m.ets_diff_lo[i];
+    const hi = m.ets_diff_hi[i];
+    const iv = lo === null || hi === null || lo === undefined || hi === undefined ? '' : signed(lo, 2) + ' to ' + signed(hi, 2);
+    return el('td', { class: 'num', title: 'ETS ≥ 1 mm minus that of ' + refName(b) + (iv ? '; 95 % interval ' + iv : '') },
+      el('span', { class: Math.abs(d) < 0.01 ? null : d > 0 ? 'better' : 'worse', text: signed(d, 2) }), iv ? el('span', { class: 'ci', text: '(' + iv + ')' }) : null);
+  }
+
+  /** The rain board: scores of 24 h totals of at least 1, 10 and 50 mm, ranked on ETS at 1 mm. */
+  function renderRainTable(b) {
+    const i = leadIndex(b.leads, S.lead);
+    const ranked = isRanked(b);
+    const met = S.m;
+    $('board-cap').textContent = param().label + ', ' + rainLeadLabel(S.lead);
+    const span = b.lead_runs[i];
+    $('board-sub').textContent = regionLabel() + ' · ' + pad2(S.run) + ' UTC runs · ' + b.window_days + ' days, ' + fmtDay(span[0]) +
+      ' to ' + fmtDay(span[1]) + ' · ' + (ranked ? 'ranked on ETS ≥ 1 mm' : 'not ranked');
+    const order = (list) => list.map((m) => ({ m, k: rankKey(ranked && m.ranked ? m.rank[i] : null), s: rainKey(met, m[met][i]) }))
+      .sort((a, z) => a.k - z.k || a.s - z.s).map((r) => r.m);
+    const present = b.models.filter((m) => m.runs[i] > 0);
+    const group = order(present.filter((m) => inSample(b, m, i)));
+    const few = order(present.filter((m) => !inSample(b, m, i)));
+    const cols = [];
+    const col = (head, cls, cell, title) => cols.push({ head, unit: '', cls, cell, title });
+    const num = (id, cls) => (m) => el('td', { class: 'num' + (id === met ? ' key' : cls ? ' ' + cls : ''), text: fmtNum(m[id][i], id.startsWith('fbi') ? 2 : 3) });
+    if (ranked) col('#', '', (m) => el('td', { text: m.ranked && m.rank[i] ? m.rank[i] : DASH }));
+    col('Model', '', (m) => el('th', { scope: 'row' }, model(m.model).name, el('span', { class: 'mmeta', text: metaText(model(m.model)) })));
+    col('Type', '', (m) => el('td', {}, el('span', { class: 'sw ' + kindClass(m.model) }), KIND[model(m.model).kind] || model(m.model).kind));
+    col(metricSpec().label, 'num', num(met));
+    col('vs ' + refName(b), 'num', (m) => rainVsCell(m, b, i), 'ETS ≥ 1 mm minus that of the reference model; positive is better');
+    for (const [id, cls] of [['ets1', ''], ['ets10', 'opt'], ['sedi50', 'opt'], ['fbi1', 'opt2']]) {
+      if (id !== met) col(byId(RAIN_METRICS, id).label, 'num ' + cls, num(id, cls));
+    }
+    col('Runs', 'num', (m) => el('td', { class: 'num', text: m.runs[i] + '/' + b.runs_expected[i] }), 'Run dates scored in the window');
+    drawRows(b, cols, group, few, ranked);
+    renderAbsent(b, (m) => m.runs[i] > 0, (md) => param().models.includes(md.id));
+    const ev = (t) => fmtCount(b.events[t][i]) + ' of ' + t + ' mm or more';
+    $('cases').textContent = (group.length ? 'Shared sample: ' + fmtCount(b.cases[i]) + ' station days at ' + rainLeadLabel(S.lead) + ', ' +
+      ev('1') + ', ' + ev('10') + ' and ' + ev('50') + '; observed mean ' + fmtNum(b.mean_obs[i], 1) + ' mm. ' : '') +
       'The newest ' + b.provisional_runs[i] + ' days can still change as late reports come in.';
   }
 
@@ -448,6 +546,8 @@
     measurePanels();
     const i = leadIndex(b.leads, S.lead);
     const metric = S.m;
+    const rain = isRain(param());
+    const unit = rain ? '' : ' ' + b.unit;
     const [y0, y1] = ySpan(b.models.map((m) => m[metric]), metric);
     const yt = niceTicks(y0, y1, 4);
     const x = (h) => PL + (W - PL - PR) * h / 240;
@@ -463,11 +563,15 @@
       });
       return d;
     };
-    $('sm-cap').textContent = metricSpec().label + ' of ' + param().label.toLowerCase() + ' (' + b.unit + ') against lead time, +6 h to +240 h. ' +
+    $('lt-title').textContent = rain ? 'Scores by lead time' : 'Error by lead time';
+    $('sm-cap').textContent = metricSpec().label + ' of ' + param().label.toLowerCase() + (rain ? ' against the end of the 24 hours, +30 h to +234 h' +
+      (metric.startsWith('fbi') ? '; 1 is best. ' : '; higher is better. ') : ' (' + b.unit + ') against lead time, +6 h to +240 h. ') +
       regionLabel() + ', ' + pad2(S.run) + ' UTC runs, ' + b.window_days + ' days. Grey: the other models. Dashed line: ' +
-      leadLabel(S.lead) + '. Click a panel to choose the lead time.';
+      lab(S.lead) + '. Click a panel to choose the lead time.';
 
-    const rows = orderRows(b.models.map((m) => ({ m, rank: inSample(b, m, i) ? 0 : 1, score: m[metric][i] })), metric);
+    const rows = rain
+      ? b.models.map((m) => ({ m, k: inSample(b, m, i) ? 0 : 1, s: rainKey(metric, m[metric][i]) })).sort((a, z) => a.k - z.k || a.s - z.s)
+      : orderRows(b.models.map((m) => ({ m, rank: inSample(b, m, i) ? 0 : 1, score: m[metric][i] })), metric);
     const paths = new Map(b.models.map((m) => [m.model, path(m[metric])]));
     const dec = Math.max(0, -Math.floor(Math.log10(niceStep(y1 - y0, 4)) + 1e-9));
     const out = [];
@@ -478,7 +582,7 @@
       const vals = m[metric];
       const svg = sv('svg', { viewBox: '0 0 ' + W + ' ' + H, width: W, height: H, role: 'img' });
       const t = sv('title', {});
-      t.textContent = md.name + ', ' + metricSpec().label + ' at ' + leadLabel(S.lead) + ': ' + fmtNum(vals[i], 2) + ' ' + b.unit;
+      t.textContent = md.name + ', ' + metricSpec().label + ' at ' + lab(S.lead) + ': ' + fmtNum(vals[i], 2) + unit;
       svg.append(t);
       for (const v of yt) {
         svg.append(sv('line', { x1: PL, x2: W - PR, y1: y(v), y2: y(v), class: v === 0 && metric === 'bias' ? 'zero' : 'grid' }));
@@ -501,7 +605,7 @@
       const num = sv('text', { x: W - PR, y: 17, class: 'val', 'text-anchor': 'end' });
       num.textContent = fmtNum(vals[i], 2);
       svg.append(name, num, sv('rect', { x: PL, y: 0, width: W - PL - PR, height: H, class: 'hit' }));
-      hover(svg, b, vals, md.name, x);
+      hover(svg, b, vals, md.name, x, unit);
       const few = vals[i] !== null && vals[i] !== undefined && !inSample(b, m, i);
       out.push(el('div', { class: few ? 'panel few' : 'panel' }, svg));
     }
@@ -526,11 +630,11 @@
     return best;
   }
 
-  function hover(svg, b, vals, name, x) {
+  function hover(svg, b, vals, name, x, unit) {
     const tip = $('tip');
     svg.addEventListener('pointermove', (ev) => {
       const h = leadAt(svg, ev, b.leads, x);
-      tip.textContent = name + ', ' + leadLabel(h) + ': ' + fmtNum(vals[leadIndex(b.leads, h)], 2) + ' ' + b.unit;
+      tip.textContent = name + ', ' + lab(h) + ': ' + fmtNum(vals[leadIndex(b.leads, h)], 2) + unit;
       tip.hidden = false;
       const tw = tip.offsetWidth;
       const left = Math.min(window.innerWidth - tw - 8, Math.max(8, ev.clientX + 12));
@@ -544,13 +648,14 @@
   /* ---------------------------------------------------------------- scorecard */
 
   async function renderScorecard(my, b0) {
-    const list = await Promise.all(M.params.map((p) => loadBoard(p.id).catch(() => null)));
+    const PS = M.params.filter((p) => !isRain(p));
+    const list = await Promise.all(PS.map((p) => loadBoard(p.id).catch(() => null)));
     if (my !== token) return;
     const days = M.headline_leads;
     const ref = refName(b0);
     const h1 = el('tr', {}, el('th', { rowspan: '2', scope: 'col', class: 'mcol' }, 'Model'));
     const h2 = el('tr', {});
-    M.params.forEach((p, k) => {
+    PS.forEach((p, k) => {
       if (k) h1.append(el('th', { class: 'gap', rowspan: '2' }));
       h1.append(el('th', { colspan: String(days.length), scope: 'colgroup', title: p.label }, shortParam(p)));
       for (const h of days) h2.append(el('th', { scope: 'col' }, dayLabel(h)));
@@ -560,7 +665,7 @@
       const row = el('tr', {}, el('th', { scope: 'row' }, md.name));
       list.forEach((b, k) => {
         if (k) row.append(el('td', { class: 'gap' }));
-        const p = M.params[k];
+        const p = PS[k];
         const bm = b ? b.models.find((x) => x.model === md.id) : null;
         const fc = (md.params || []).includes(p.id);
         for (const h of days) {
@@ -593,7 +698,7 @@
 
   function renderDetails(b) {
     const q = b.qc_rejected || {};
-    $('qc').replaceChildren(...QC_LABELS.map(([k, t]) => el('tr', { title: k }, el('td', { text: t }), el('td', { class: 'num', text: fmtCount(q[k] || 0) }))));
+    $('qc').replaceChildren(...(isRain(param()) ? RAIN_QC : QC_LABELS).map(([k, t]) => el('tr', { title: k }, el('td', { text: t }), el('td', { class: 'num', text: fmtCount(q[k] || 0) }))));
     $('notes').replaceChildren(...(b.notes || []).map((t) => el('li', {}, t)));
   }
 
