@@ -97,6 +97,28 @@ def test_demo_lasts_until_a_model_is_eligible():
     assert seen[0] and not seen[-1]               # it does switch to ranked
 
 
+def test_ranking_needs_the_reference_and_three_models():
+    """22 Dec 2026: the live dewpoint board (Global, 00 UTC) ranked GFS alone, because GFS was the only model
+    with 90 % of its runs; IFS had 28 and AIFS 21 of 30 at +24 h. A full window stays a preview until
+    config.MIN_RANKED_MODELS models pass, the reference IFS among them."""
+    models = json_export.board_models("t2m", 0)
+    w = config.WINDOWS[0]
+    now = datetime(2026, 11, 1, 12, tzinfo=timezone.utc) + timedelta(days=36)
+
+    def board(complete: list[str]) -> dict:
+        return json_export.build_board(_complete_sums(date(2026, 11, 1), now, complete), param="t2m",
+                                       region="global", run_hour=0, window=w, now=now, generated_at="x")
+
+    alone = board(["gfs025"])                                   # the live case: one model passes
+    assert alone["demo"] and not alone["ranked"] and not any(m["ranked"] for m in alone["models"])
+    assert "fewer than 3 models" in alone["notes"][0] and "IFS 0.25" in alone["notes"][0]
+    no_ref = board(["gfs025", "gdps", "geml", "cira_graphcast_gfs"])   # four pass, but not the reference
+    assert no_ref["demo"] and not no_ref["ranked"]
+    three = board(["ifs025", "gfs025", "gdps"])                 # the reference and two more: ranked
+    assert three["ranked"] and not three["demo"]
+    assert {m["model"] for m in three["models"] if m["ranked"]} == {"ifs025", "gfs025", "gdps"}
+
+
 def test_demo_runs_count_is_the_common_sample():
     """code/review N5: the 'runs' of a model in the demo's common sample is the common sample's count.
     21 Dec 2026: ICON with 1 of IFS's 3 runs (33% < 50%) is not in that sample; it is shown on its

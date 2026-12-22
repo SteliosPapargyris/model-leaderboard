@@ -343,6 +343,10 @@ MODEL_RUN_AVAILABILITY = 0.90
 #: share of the run dates of the best-covered model there; else it is shown on its own runs. 0.5, Stelios,
 #: 21 Dec 2026 (option A): at 0.9 the reference IFS, 26 of 29 days at +72 h, was put apart like ICON with 1 to 2.
 DEMO_SAMPLE_MIN_SHARE = 0.5
+#: A full window is ranked only when at least this many models pass MODEL_RUN_AVAILABILITY, the reference model
+#: among them; until then it stays a preview. 22 Dec 2026: with "some model passes" the dewpoint board, Global,
+#: 00 UTC, ranked GFS alone as rank 1 (IFS 28, AIFS 21 of 30 runs at +24 h, both below the 90 % test).
+MIN_RANKED_MODELS = 3
 #: Station pressure range check, hPa [method-28].
 STATION_PRESSURE_RANGE_HPA: tuple[float, float] = (300.0, 1100.0)
 #: D6: reference model for skill scores and paired-difference intervals.

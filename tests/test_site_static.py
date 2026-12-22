@@ -342,7 +342,7 @@ process.stdout.write(JSON.stringify(out));
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_app_js_redesign_known_answers() -> None:
-    """Helpers of the 22 Dec 2026 page (scorecard colours, "x ago", the like-for-like group, cards), by hand."""
+    """Helpers of the 22 Dec 2026 page (scorecard colours, "x ago", the shared sample and its table order), by hand."""
     script = r"""
 const A = require(process.argv[1]);
 const now = Date.parse('2026-12-21T19:44:00Z');
@@ -358,6 +358,8 @@ const ranked = { ranked: true, models: [
   { model: 'p', ranked: true, rank: ['3'], rmse: [1.1], skill_pct: [0], in_sample: [true] },
   { model: 'q', ranked: true, rank: ['1='], rmse: [1.31], skill_pct: [0], in_sample: [true] },
   { model: 'r', ranked: true, rank: ['1'], rmse: [1.3], skill_pct: [0], in_sample: [true] }] };
+const rows = (b) => A.orderRows(b.models.filter((m) => m.rmse[0] !== null && A.inSample(b, m, 0))
+  .map((m) => ({ id: m.model, rank: b.ranked && m.ranked ? m.rank[0] : null, score: m.rmse[0] })), 'rmse');
 process.stdout.write(JSON.stringify({
   heat: [null, NaN, 0, 1.99, 2, -2, -4.99, -5, 9.9, -14, 19.99, 20, -25].map(A.heatClass),
   ago: ['2026-12-21T19:44:00Z', '2026-12-21T19:32:00Z', '2026-12-21T15:44:00Z', '2026-12-19T20:44:00Z',
@@ -367,9 +369,9 @@ process.stdout.write(JSON.stringify({
   legacy: legacyRanked.models.map((m) => A.inSample(legacyRanked, m, 0)),
   legacyDemo: A.inSample({ ranked: false }, { model: 'c', ranked: false }, 0),
   explicit: demo.models.map((m) => A.inSample(demo, m, 0)),
-  leadersDemo: A.leadersAt(demo, 0).map((r) => r.id),
-  leadersRanked: A.leadersAt(ranked, 0).map((r) => r.id + ':' + r.rank),
-  leadersLegacy: A.leadersAt(legacyRanked, 0).map((r) => r.id),
+  leadersDemo: rows(demo).map((r) => r.id),
+  leadersRanked: rows(ranked).map((r) => r.id + ':' + r.rank),
+  leadersLegacy: rows(legacyRanked).map((r) => r.id),
 }));
 """
     res = subprocess.run([NODE, "-e", script, str(SITE / "app.js")], check=True, capture_output=True, text=True)

@@ -255,10 +255,14 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
     dates_by_lead = window_dates(run_hour, window.days, now)
     runs_in = runs_in_window(s, dates_by_lead)
     eligible = rank.eligible_models(s, dates_by_lead, models, run_hour)
-    # Demo lasts until the window is full AND some model passes the same availability test that
+    # Demo lasts until the window is full AND enough models pass the same availability test that
     # ranking uses. Long leads fill up to 10 days after short ones, so "window full" alone left
-    # about 3 days of ranked boards with no ranked model (review C2, 20 Dec 2026).
-    demo = bool(config.DEMO_UNTIL_FULL_WINDOW and (runs_in < window.days or not eligible))
+    # about 3 days of ranked boards with no ranked model (review C2, 20 Dec 2026). "Some model passes"
+    # then ranked GFS alone as rank 1 on a dewpoint board (22 Dec 2026): a ranking needs
+    # config.MIN_RANKED_MODELS models, the reference among them, or it is no ranking.
+    enough = (len(eligible) >= min(config.MIN_RANKED_MODELS, len(models)) and
+              (config.REFERENCE_MODEL in eligible or config.REFERENCE_MODEL not in models))
+    demo = bool(config.DEMO_UNTIL_FULL_WINDOW and (runs_in < window.days or not enough))
     if demo:
         # No ranks. At each lead the models with nearly the best record share one common sample; a model
         # with a much shorter record is shown on its own runs (rank.demo_sample_at_lead, below).
@@ -329,8 +333,9 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
         board["runs_in_window"] = runs_in
     if demo:
         why = (f"this window holds {runs_in} of {window.days} runs" if runs_in < window.days else
-               f"no model yet has {config.MODEL_RUN_AVAILABILITY:.0%} of its runs over all leads "
-               "(long leads fill last)")
+               f"fewer than {config.MIN_RANKED_MODELS} models, the reference "
+               f"{config.MODELS[config.REFERENCE_MODEL].name} among them, have "
+               f"{config.MODEL_RUN_AVAILABILITY:.0%} of their runs over all leads (long leads fill last)")
         short = [m for m in models if m in short_record]
         note = (f"Demo, not ranked: {why}. At each lead the models with a full record are scored on the cases "
                 "they all share, so their numbers compare like with like, but they cannot rank models yet.")

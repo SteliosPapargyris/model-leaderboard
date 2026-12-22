@@ -7,14 +7,14 @@
 <meta name="description" content="How the weather model leaderboard scores forecasts against station observations: truth sources, matching, height correction, quality control, windows, intervals, ties and data credits.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
-<script>try { var t = localStorage.getItem('mlb-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}</script>
 </head>
 <body>
-<header class="topbar">
-  <div class="wrap topbar-in">
-    <a class="brand" href="index.html"><img src="favicon.svg" alt="" width="28" height="28"><span>Weather Model Leaderboard</span></a>
-    <nav class="topnav" aria-label="Pages">
+<header class="top">
+  <div class="wrap">
+    <a class="name" href="index.html">Weather model leaderboard</a>
+    <nav aria-label="Pages">
       <a href="index.html">Leaderboard</a>
+      <a href="index.html#lead-time">Error by lead time</a>
       <a href="index.html#scorecard">Scorecard</a>
       <a href="methodology.html" aria-current="page">Methodology</a>
       <a href="#credits">Data credits</a>
@@ -23,8 +23,8 @@
 </header>
 
 <main class="doc wrap">
-  <p class="eyebrow">Method version 1</p>
   <h1>How the scores are made</h1>
+  <p class="meta">Method version 1</p>
   <p>Every model is scored the same way on the same cases: nearest native grid point, WMO lead times, one shared quality control, one common sample of cases, 30-day windows with bootstrap intervals. RMSE is never shown alone.</p>
   <p>The method is based on WMO-No. 485, Appendix 2.2.33.</p>
 
@@ -97,6 +97,7 @@
     <li><strong>A case counts only if every ranked model on the board has it:</strong> the same station, run, valid time and lead. This is what WMO calls the smallest common denominator. Each board prints its number of cases.</li>
     <li><strong>Below the line:</strong> a model with under 90 % of the expected runs in the window is listed but not ranked, so one missing feed does not shrink every board.</li>
     <li><strong>New models</strong> join the ranking once they have a full window.</li>
+    <li><strong>When a board is ranked:</strong> once its 30-day window is full and at least three models, IFS 0.25 among them, have 90 % of their runs over all leads. Until then it is a preview. With fewer, the order is no ranking: on 22 Dec 2026 one board had only GFS 0.25 that far, and it would have been shown as rank 1.</li>
     <li><strong>While a board is a preview,</strong> its window not yet full and nothing ranked: at each lead, the common sample holds every model with at least half the run dates of the model with the most. A model with fewer is shown apart, scored on its own runs, and is not compared with the others.</li>
   </ul>
 
@@ -105,7 +106,7 @@
     <li><strong>Runs:</strong> 00 and 12 UTC, on separate boards.</li>
     <li><strong>Leads:</strong> +6 to +240 h every 6 h, 40 leads. Step 0 is never scored. Valid times fall at 00, 06, 12 and 18 UTC.</li>
     <li><strong>Models drop out where they stop:</strong> ICON and AICON end at +180 h for 00 and 12 UTC runs.</li>
-    <li><strong>30 days, ranked.</strong> 7 days is shown as "recent form" and never ranked. A single day is never ranked.</li>
+    <li><strong>30 days, ranked.</strong> 7 days is shown for a quick look and never ranked. A single day is never ranked.</li>
     <li><strong>Provisional for 5 days:</strong> late reports can still change a run's score; after 5 days it is final.</li>
   </ul>
   <p>Why 30 days: errors on consecutive days are correlated, so n days hold fewer independent cases. With the correlation factor k, the effective sample is n/k&#178;:</p>
@@ -225,16 +226,8 @@
 </main>
 
 <footer class="foot">
-  <div class="wrap foot-in">
-    <div>
-      <p class="foot-brand"><img src="favicon.svg" alt="" width="22" height="22"> Weather Model Leaderboard</p>
-      <p>An independent, non-commercial comparison of weather models against station observations. Method version 1.</p>
-    </div>
-    <nav aria-label="More">
-      <a href="index.html">Leaderboard</a>
-      <a href="#changelog">Changelog</a>
-      <a href="#credits">Data credits</a>
-    </nav>
+  <div class="wrap">
+    <p>Weather model leaderboard, an independent and non-commercial comparison. Method version 1. <a href="index.html">Leaderboard</a> · <a href="#changelog">Changelog</a> · <a href="#credits">Data credits</a></p>
   </div>
 </footer>
 </body>
