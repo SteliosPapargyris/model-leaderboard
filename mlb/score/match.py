@@ -19,6 +19,7 @@ the rolling blacklist statistics, write PAIRS (io.write_pairs) and this run's bl
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -492,6 +493,7 @@ def match_run(run: datetime, *, force: bool = False, data_dir: Path | None = Non
     if not models:
         return 0
     ppath = io.pairs_path(run, data_dir)
+    stale_qc = ppath.exists() and not qc_rules_current(run, data_dir)
     if ppath.exists() and not force:
         fc_newer = any(io.fc_path(m, run, data_dir).stat().st_mtime > ppath.stat().st_mtime for m in models)
         if not fc_newer and _needs_height_rebuild(models, run, ppath, data_dir):
@@ -502,7 +504,7 @@ def match_run(run: datetime, *, force: bool = False, data_dir: Path | None = Non
             final_before = now - timedelta(days=config.PROVISIONAL_DAYS)
             leads = [lead for lead in leads
                      if lead not in have or run + timedelta(hours=lead) > final_before]
-    if not leads:
+    if not leads and not stale_qc:
         return 0
     if stations is None:
         stations = io.read_stations(data_dir)
@@ -511,9 +513,11 @@ def match_run(run: datetime, *, force: bool = False, data_dir: Path | None = Non
         return 0
     cache = obs_cache or ObsCache(data_dir)
     win = timedelta(minutes=config.REPORT_WINDOW_MIN)
-    avail_days = qc.AVAILABILITY_DAYS
-    unavail = qc.unavailable(cache.window(run - timedelta(days=avail_days), run), run - timedelta(days=avail_days),
-                             run, archive_start=cache.archive_start(), links=link_map(stations))
+    unavail = run_unavailable(run, cache, stations)
+    if stale_qc:
+        refresh_run_qc(run, unavail, data_dir)
+    if not leads:
+        return 0
     black = qc.blacklisted(_read_station_qc(run, data_dir, qc.BLACKLIST.days))
     oro = _orography_sources(models, run, set(models), data_dir)
     own = _own_height_sources(models, run, data_dir)
@@ -543,8 +547,54 @@ def match_run(run: datetime, *, force: bool = False, data_dir: Path | None = Non
     if not written:
         return 0
     _write_station_qc(run, data_dir, step)
+    _stamp_qc_rules(run, data_dir)
     log.info("match %s: %d rows, leads %s-%s", io.run_tag(run), written, min(leads), max(leads))
     return written
+
+
+def run_unavailable(run: datetime, cache: "ObsCache", stations: pd.DataFrame) -> pd.DataFrame:
+    """qc.unavailable for one run: the AVAILABILITY_DAYS before it, linked METAR counted for its SYNOP station.
+    Each report type is judged only on the slots our archive holds for it (qc.feed_slots), so the
+    archive's first day no longer clips the window (22 Dec 2026)."""
+    start = run - timedelta(days=qc.AVAILABILITY_DAYS)
+    obs = cache.window(start, run)
+    out = qc.unavailable(obs, start, run, links=link_map(stations))
+    held = qc.feed_slots(obs)
+    if len(held):
+        span = held.groupby("type")["slot"].agg(["min", "size"])
+        log.info("match %s: availability judged on %s; %d station-parameters unavailable", io.run_tag(run),
+                 ", ".join(f"{t} {int(r['size'])} slots from {r['min']:%Y-%m-%d %HZ}" for t, r in span.iterrows()),
+                 len(out))
+    return out
+
+
+def qc_rules_current(run: datetime, data_dir: Path | None = None) -> bool:
+    """True when the run's PAIRS file carries the current per-run QC rules (qc.QC_RULES_VERSION)."""
+    path = io.qc_rules_stamp_path(run, data_dir)
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f) == {"qc_rules": qc.QC_RULES_VERSION}
+    except (OSError, ValueError):
+        return False
+
+
+def _stamp_qc_rules(run: datetime, data_dir: Path | None) -> None:
+    io.write_json_atomic({"qc_rules": qc.QC_RULES_VERSION}, io.qc_rules_stamp_path(run, data_dir))
+
+
+def refresh_run_qc(run: datetime, unavail: pd.DataFrame, data_dir: Path | None = None) -> bool:
+    """Rewrite the availability bits of a stored PAIRS file under the current rules, one row group at a
+    time, and stamp it. Cheap next to a re-match (no forecast or report is read), and the same bits:
+    the bit is per (station, variable) and so the same on every model row of a case. Returns True when
+    a bit changed (the file is rewritten and its run is scored again, aggregate.run_is_scored)."""
+    ppath = io.pairs_path(run, data_dir)
+    if not ppath.exists():
+        return False
+    changed = io.rewrite_parquet_by_row_group(ppath, lambda t: qc.reflag_availability(t, unavail))
+    _stamp_qc_rules(run, data_dir)
+    log.info("match %s: availability bits %s under '%s'", io.run_tag(run),
+             "rewritten" if changed else "unchanged", qc.QC_RULES_VERSION)
+    return changed
 
 
 def _write_station_qc(run: datetime, data_dir: Path | None, step: int) -> None:

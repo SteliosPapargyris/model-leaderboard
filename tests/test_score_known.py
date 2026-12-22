@@ -79,7 +79,7 @@ def obs_frame(rows: list[dict]) -> pd.DataFrame:
     out = []
     for i, r in enumerate(rows):
         out.append({"station_id": r["station"], "obs_time": r["time"], "variable": r.get("variable", "t2m"),
-                    "value": r["value"], "period_h": None, "source": "SYNOP",
+                    "value": r["value"], "period_h": None, "source": r.get("source", "SYNOP"),
                     "source_detail": r.get("source_detail", "dwd_synop_bufr"), "flags": r.get("flags", 0),
                     "message_hash": f"{i:016x}"})
     return schema.validate_frame(pd.DataFrame(out), schema.OBS)

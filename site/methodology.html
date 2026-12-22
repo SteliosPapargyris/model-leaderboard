@@ -88,7 +88,7 @@
     <li><strong>Spike and persistence:</strong> 3-hour jumps, and the same value for 24 hours (calm wind excepted).</li>
     <li><strong>Gross departure</strong> from the median of all models, never from one competitor: 25 K for temperature, 20 g/kg as specific humidity for dewpoint, 15 m/s for wind.</li>
     <li><strong>Rolling blacklist</strong> of stations rejected for every model.</li>
-    <li><strong>Availability:</strong> a station needs 90 % of its reports in the window.</li>
+    <li><strong>Availability:</strong> a station needs 90 % of its reports at 00, 06, 12 and 18 UTC in the 30 days before the run. It is judged only at the times our archive holds its report type (SYNOP from 19 December 2026, METAR from 20 November), so a gap on our side never counts against it, and not at all until those times cover 7 days.</li>
     <li><strong>Height:</strong> the 500 m rule above, and cases where the station or cell height is unknown on the temperature and dewpoint boards.</li>
   </ol>
 
@@ -221,6 +221,7 @@
     <thead><tr><th scope="col">Method version</th><th scope="col">Change</th></tr></thead>
     <tbody>
       <tr><td>1</td><td>First version: the method described on this page.</td></tr>
+      <tr><td>1</td><td>23 December 2026: availability is judged per report type, only at the times our archive holds it. Before, SYNOP stations were judged on days before our SYNOP archive began and most failed; the past 31 days were scored again.</td></tr>
     </tbody>
   </table>
 </main>

@@ -247,7 +247,9 @@ def test_availability_uses_linked_metar():
     start, end = utc(2026, 11, 1), utc(2026, 11, 11)   # 10 days, 40 synoptic times
     slots = qc.synoptic_slots(start, end)
     rows = [{"station": "S:16716", "time": t, "value": 1.0} for t in slots if t.hour in (0, 12)]
-    rows += [{"station": "M:LGAV", "time": t, "value": 1.0, "source_detail": "awc_metar_cache"} for t in slots]
+    rows += [{"station": "S:16999", "time": t, "value": 1.0} for t in slots]  # SYNOP feed held at every slot
+    rows += [{"station": "M:LGAV", "time": t, "value": 1.0, "source": "METAR",
+              "source_detail": "awc_metar_cache"} for t in slots]
     obs = obs_frame(rows)
     assert ["S:16716", "t2m"] in qc.unavailable(obs, start, end).values.tolist()          # SYNOP alone: 50 %
     assert not len(qc.unavailable(obs, start, end, links={"M:LGAV": "S:16716"}))

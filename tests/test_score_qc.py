@@ -145,7 +145,8 @@ def test_availability_ninety_percent_of_synoptic_reports():
     start, end = utc(2026, 11, 1), utc(2026, 12, 1)  # 30 days -> 120 synoptic times
     slots = qc.synoptic_slots(start, end)
     assert len(slots) == 120
-    rows = []
+    # four more stations at every slot: the feed is held throughout (qc.feed_slots, half the busiest slot)
+    rows = [{"station": f"S:1009{i}", "time": t, "value": 1.0} for i in range(4) for t in slots]
     for st, k in (("S:10001", 108), ("S:10002", 107)):  # 108/120 = 0.90 passes, 107 fails
         rows += [{"station": st, "time": t + timedelta(minutes=10), "value": 1.0} for t in slots[:k]]
     obs = obs_frame(rows)

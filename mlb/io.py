@@ -97,6 +97,36 @@ def scored_stamp_path(run: datetime, data_dir: Path | None = None) -> Path:
     return config.data_paths(data_dir).scores / "scored" / f"{run_tag(run)}.json"
 
 
+def qc_rules_stamp_path(run: datetime, data_dir: Path | None = None) -> Path:
+    """``pairs/qc_rules/<YYYYMMDDHH>.json``: the per-run QC rules (mlb.score.qc.QC_RULES_VERSION) that a
+    run's PAIRS file carries. A file without the current stamp gets its per-run bits rewritten once."""
+    return config.data_paths(data_dir).pairs / "qc_rules" / f"{run_tag(run)}.json"
+
+
+def rewrite_parquet_by_row_group(path: Path, fn: Any) -> bool:
+    """Rewrite ``path`` one row group at a time: ``fn(arrow_table) -> arrow_table or None`` (None keeps it).
+    Memory stays at one row group. Returns False, without writing, when ``fn`` changed no group."""
+    pf = pq.ParquetFile(path)
+    changed = False
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    os.close(fd)
+    try:
+        with pq.ParquetWriter(tmp, pf.schema_arrow, compression=COMPRESSION) as writer:
+            for i in range(pf.num_row_groups):
+                t = pf.read_row_group(i)
+                new = fn(t)
+                if new is not None:
+                    changed = True
+                    t = new
+                writer.write_table(t, row_group_size=max(1, t.num_rows))
+        if changed:
+            os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return changed
+
+
 def globs(data_dir: Path | None = None) -> dict[str, str]:
     """Glob patterns of every table, e.g. for DuckDB: read_parquet(globs()['fc'])."""
     p = config.data_paths(data_dir)

@@ -23,7 +23,9 @@ Steps and where each rule comes from:
 5. blacklist        rolling: a station whose cases in the trailing window were often gross or whose
                     mean departure from the model median was large (proposal, BLACKLIST below) [method-6].
 6. availability     a station needs config.STATION_AVAILABILITY of its synoptic reports in the trailing
-                    window [method-6].
+                    window [method-6], counted only over the slots in which our archive holds its
+                    report type (feed_slots: SYNOP from 19 Dec 2026, METAR from 20 Nov 2026), so a gap
+                    in our own archive is never held against a station (22 Dec 2026).
 -   height          T and Td: any model cell >= config.MAX_HEIGHT_DIFF_M from the station (6.2).
 -   no_height       T and Td with HEIGHT_CORRECTION on, and the station or a cell height unknown.
 -   obs_flagged     the observation's source marked it suspect (OBS.flags source_suspect).
@@ -75,14 +77,26 @@ class BlacklistSpec:
 
 BLACKLIST = BlacklistSpec()
 
-#: Availability is checked over this many days before the run (the ranked window, dossier 6.6), clipped
-#: to the start of the observation archive; with less than AVAILABILITY_MIN_DAYS of archive it is
-#: skipped (proposal), so a new archive does not reject every station.
+#: Availability is checked over this many days before the run (the ranked window, dossier 6.6), over the
+#: slots in which our archive holds the station's report type (feed_slots); with fewer than
+#: AVAILABILITY_MIN_DAYS of such slots (4 a day) the station is not judged (proposal), so a new feed
+#: does not reject every station of its type.
 AVAILABILITY_DAYS = 30
 AVAILABILITY_MIN_DAYS = 7
+#: A synoptic slot counts as held for a report type (SYNOP or METAR) when at least this share as many
+#: stations of that type reported in it as in its busiest slot at the same hour of day in the window
+#: (proposal, 22 Dec 2026). Why: the archive holds METAR from 20 Nov 2026 (IEM back-fill) but SYNOP only
+#: from 19 Dec 2026 (DWD keeps about 24 h), and one window start for both made every SYNOP-only station
+#: fail until the 16 Jan 2027 run, however complete its reports (known-answer run, RECORD.md 22 Dec).
+#: Half the busiest slot also leaves out a feed outage of ours and a few stray old reports.
+FEED_SLOT_SHARE = 0.5
 #: Synoptic hours whose reports count for availability: the valid times of 00/12 UTC runs with
 #: 6-hourly leads (dossier 6.3).
 SYNOPTIC_HOURS: tuple[int, ...] = (0, 6, 12, 18)
+#: Version of the per-run QC sets (availability). A PAIRS file stamped with another version has its
+#: availability bits rewritten once by the matcher (match.refresh_run_qc), so a rule change reaches the
+#: final leads of the whole window and not only the provisional ones.
+QC_RULES_VERSION = "availability by feed slots, 22 Dec 2026"
 
 #: Flags that say the observation itself is unusable; cases with them are left out of the blacklist
 #: statistics, which judge the station by its departures.
@@ -245,12 +259,53 @@ def slot_of(obs_time: pd.Series, window_min: int = config.REPORT_WINDOW_MIN) -> 
     return nearest.where(ok)
 
 
+def report_type(obs: pd.DataFrame) -> pd.Series:
+    """'SYNOP' or 'METAR' per OBS row: the ``source`` column when present, else the id prefix ('S:' or 'M:')."""
+    if "source" in obs:
+        return obs["source"].astype(str)
+    return obs["station_id"].astype(str).str[:1].map({"S": "SYNOP", "M": "METAR"}).fillna("?")
+
+
+def _slots(obs: pd.DataFrame) -> pd.DataFrame:
+    """station_id, variable (when present), type and slot (nanosecond UTC; NaT rows dropped) of OBS rows."""
+    t = pd.to_datetime(obs["obs_time"], utc=True).astype("datetime64[ns, UTC]")
+    out = pd.DataFrame({"station_id": obs["station_id"].astype(str), "type": report_type(obs), "slot": slot_of(t)})
+    if "variable" in obs:
+        out["variable"] = obs["variable"].astype(str)
+    return out.dropna(subset=["slot"]).reset_index(drop=True)
+
+
+def feed_slots(obs: pd.DataFrame, *, share: float = FEED_SLOT_SHARE) -> pd.DataFrame:
+    """The synoptic slots in which our archive holds each report type: (type, slot) rows.
+
+    A slot is held for a type when that type has reports from at least ``share`` times as many stations
+    as in its busiest slot at the same hour of day among ``obs``, and from at least one. ``obs`` holds
+    OBS rows (station_id, obs_time, optional source) of one window, before any METAR-SYNOP linking.
+    Example (22 Dec 2026): SYNOP rows only from 19 Dec 14 UTC give no SYNOP slot before 19 Dec 18 UTC,
+    while METAR, back-filled from 20 Nov, holds every slot from then on."""
+    o = _slots(obs) if len(obs) else pd.DataFrame(columns=["station_id", "type", "slot"])
+    if not len(o):
+        return pd.DataFrame({"type": pd.Series(dtype="object"), "slot": pd.Series(dtype="datetime64[ns, UTC]")})
+    n = o.groupby(["type", "slot"], observed=True)["station_id"].nunique().reset_index(name="n")
+    busiest = n.groupby([n["type"], n["slot"].dt.hour], observed=True)["n"].transform("max")
+    held = n.loc[(n["n"] > 0) & (n["n"] >= share * busiest), ["type", "slot"]]
+    return held.sort_values(["type", "slot"]).reset_index(drop=True)
+
+
 def unavailable(obs: pd.DataFrame, start: datetime, end: datetime, *,
                 archive_start: datetime | None = None, share: float = config.STATION_AVAILABILITY,
-                min_days: int = AVAILABILITY_MIN_DAYS, links: Mapping[str, str] | None = None) -> pd.DataFrame:
+                min_days: int = AVAILABILITY_MIN_DAYS, links: Mapping[str, str] | None = None,
+                feed_share: float = FEED_SLOT_SHARE) -> pd.DataFrame:
     """(station_id, variable) pairs with under ``share`` of their synoptic reports in [start, end)
     (step 6, [method-6]). ``obs`` holds OBS rows (or slot-reduced rows with station_id, variable,
-    obs_time). The window is clipped to ``archive_start``; under ``min_days`` of window, nothing fails.
+    obs_time and, if known, source). The window is clipped to ``archive_start`` when given.
+
+    A station is judged only on the slots in which our archive holds every report type it sent in the
+    window (feed_slots): SYNOP slots for a SYNOP station, METAR slots for a METAR site, and for a SYNOP
+    station whose linked METAR also reported, the slots held for both, so a gap in either feed of ours
+    never counts against it. With fewer than ``min_days`` x 4 such slots it is not judged. Before
+    22 Dec 2026 one window start held for every type, so SYNOP stations, in the archive only since
+    19 Dec, failed for want of reports from before the archive had any.
 
     Only stations with at least one report of the variable in the window can be judged; a station
     with none has no cases to reject anyway.
@@ -259,19 +314,57 @@ def unavailable(obs: pd.DataFrame, start: datetime, end: datetime, *,
     its SYNOP station's, as report choice does; without it a SYNOP station whose gaps its METAR fills
     was judged on its SYNOP alone (review C4, 20 Dec 2026).
     """
+    empty = pd.DataFrame({"station_id": pd.Series(dtype="object"), "variable": pd.Series(dtype="object")})
     if archive_start is not None and archive_start > start:
         start = archive_start
     if end - start < timedelta(days=min_days) or not len(obs):
-        return pd.DataFrame({"station_id": pd.Series(dtype="object"), "variable": pd.Series(dtype="object")})
-    expected = len(synoptic_slots(start, end))
-    o = obs.loc[(obs["obs_time"] >= start) & (obs["obs_time"] < end), ["station_id", "variable", "obs_time"]]
+        return empty
+    o = _slots(obs.loc[(obs["obs_time"] >= start) & (obs["obs_time"] < end)])
+    held = feed_slots(o.assign(obs_time=o["slot"]), share=feed_share)
+    if not len(o) or not len(held):
+        return empty
     if links:
-        o = o.assign(station_id=o["station_id"].map(lambda s: links.get(s, s)))
-    slots = slot_of(o["obs_time"])
-    o = o.assign(slot=slots).dropna(subset=["slot"])
-    got = o.groupby(["station_id", "variable"], observed=True)["slot"].nunique().reset_index(name="got")
-    bad = got.loc[got["got"] < share * expected]
-    return bad[["station_id", "variable"]].reset_index(drop=True)
+        o["station_id"] = o["station_id"].map(lambda s: links.get(s, s))
+    # The report types each station sent in the window; its expected slots are those held for all of them.
+    kinds = o.groupby("station_id")["type"].agg(lambda t: "+".join(sorted(set(t))))
+    o["kinds"] = o["station_id"].map(kinds)
+    by_type = {t: set(g["slot"]) for t, g in held.groupby("type")}
+    exp = pd.DataFrame([(c, s) for c in o["kinds"].unique()
+                        for s in set.intersection(*(by_type.get(t, set()) for t in c.split("+")))],
+                       columns=["kinds", "slot"])
+    exp["slot"] = pd.to_datetime(exp["slot"], utc=True).astype("datetime64[ns, UTC]")
+    n_expected = exp.groupby("kinds")["slot"].size()
+    cases = o[["station_id", "variable", "kinds", "slot"]].drop_duplicates()
+    got = cases.merge(exp, on=["kinds", "slot"]).groupby(["station_id", "variable"])["slot"].size()
+    judged = cases[["station_id", "variable", "kinds"]].drop_duplicates().reset_index(drop=True)
+    judged["expected"] = judged["kinds"].map(n_expected).fillna(0).astype("int64")
+    judged = judged.merge(got.rename("got").reset_index(), on=["station_id", "variable"], how="left")
+    judged["got"] = judged["got"].fillna(0).astype("int64")
+    min_slots = min_days * len(SYNOPTIC_HOURS)
+    bad = judged.loc[(judged["expected"] >= min_slots) & (judged["got"] < share * judged["expected"])]
+    return bad[["station_id", "variable"]].sort_values(["station_id", "variable"]).reset_index(drop=True)
+
+
+def reflag_availability(table, unavailable: pd.DataFrame):
+    """PAIRS rows (an Arrow table) with the ``availability`` bit set exactly for the (station_id, variable)
+    pairs of ``unavailable`` and cleared elsewhere; None when no bit changes. All rows of one case share
+    station_id and variable, so this equals what build_pairs sets from the same ``unavailable``."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    bit = QC["availability"]
+    flag = table.column("qc_flag")
+    keys = pc.binary_join_element_wise(pc.cast(table.column("station_id"), pa.string()),
+                                       pc.cast(table.column("variable"), pa.string()), "\x1f")
+    bad = pa.array([f"{s}\x1f{v}" for s, v in zip(unavailable["station_id"], unavailable["variable"])],
+                   type=pa.string()) if len(unavailable) else pa.array([], type=pa.string())
+    member = pc.fill_null(pc.is_in(keys, value_set=bad), False)
+    kept = pc.bit_wise_and(flag, pa.scalar(~bit, flag.type))
+    new = pc.if_else(member, pc.bit_wise_or(kept, pa.scalar(bit, flag.type)), kept)
+    if pc.all(pc.equal(new, flag)).as_py() in (True, None):
+        return None
+    i = table.schema.get_field_index("qc_flag")
+    return table.set_column(i, table.schema.field(i), pc.cast(new, flag.type))
 
 
 # --------------------------------------------------------------------------------------------------
