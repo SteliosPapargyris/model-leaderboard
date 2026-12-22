@@ -515,8 +515,9 @@
     col('Model', '', (m) => el('th', { scope: 'row' }, model(m.model).name, el('span', { class: 'mmeta', text: metaText(model(m.model)) })));
     col('Type', '', (m) => el('td', {}, el('span', { class: 'sw ' + kindClass(m.model) }), KIND[model(m.model).kind] || model(m.model).kind));
     col(metricSpec().label, 'num', num(met));
+    if (met !== 'ets1') col(byId(RAIN_METRICS, 'ets1').label, 'num', num('ets1', ''));
     col('vs ' + refName(b), 'num', (m) => rainVsCell(m, b, i), 'ETS ≥ 1 mm minus that of the reference model; positive is better');
-    for (const [id, cls] of [['ets1', ''], ['ets10', 'opt'], ['sedi50', 'opt'], ['fbi1', 'opt2']]) {
+    for (const [id, cls] of [['ets10', 'opt'], ['sedi50', 'opt'], ['fbi1', 'opt2']]) {
       if (id !== met) col(byId(RAIN_METRICS, id).label, 'num ' + cls, num(id, cls));
     }
     col('Runs', 'num', (m) => el('td', { class: 'num', text: m.runs[i] + '/' + b.runs_expected[i] }), 'Run dates scored in the window');
