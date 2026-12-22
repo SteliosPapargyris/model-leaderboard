@@ -167,8 +167,23 @@
 
   function fmtCount(n) { return n === null || n === undefined ? DASH : Number(n).toLocaleString('en-GB'); }
 
+  /** The notice above the table as [bold head, text]; ['', ''] on a ranked board. A 7-day window is never ranked,
+   *  so it says so even while a preview (22 Dec 2026: a 7-day board said "Not ranked yet"). */
+  function noticeParts(b, windowRanked, ref) {
+    const share = ' The models above the line share one sample, so their numbers compare, but small differences may not be real.';
+    const rule = ' A ranking needs ' + RANK_RULE.replace('the reference', ref);
+    const n = b.runs_in_window || 0;
+    if (!windowRanked) return ['Last ' + b.window_days + ' days only.', ' Too short to rank; shown for a quick look.' + (b.demo ? share : '')];
+    if (b.demo) {
+      return ['Not ranked yet.', (n < b.window_days ? ' The ' + b.window_days + '-day window holds ' + n + ' of ' +
+        b.window_days + ' days so far.' : rule + '; long lead times fill last.') + share];
+    }
+    if (!(b.ranked && b.models.some((m) => m.ranked))) return ['Not ranked.', rule + '.'];
+    return ['', ''];
+  }
+
   const API = { niceStep, niceTicks, ySpan, fmtNum, fmtPct, fmtInterval, leadIndex, stepLead, leadLabel, dayLabel,
-    orderRows, heatClass, ago, inSample, andList, parseHash, fmtRunDate, fmtUpdated };
+    orderRows, heatClass, ago, inSample, andList, parseHash, fmtRunDate, fmtUpdated, noticeParts };
   if (typeof module === 'object' && module.exports) { module.exports = API; return; }
 
   /* ---------------------------------------------------------------- DOM helpers */
@@ -320,21 +335,7 @@
   const isRanked = (b) => b.ranked && b.models.some((m) => m.ranked);
 
   function renderNotice(b) {
-    let head = '';
-    let text = '';
-    if (b.demo) {
-      head = 'Not ranked yet.';
-      text = ((b.runs_in_window || 0) < b.window_days
-        ? ' The ' + b.window_days + '-day window holds ' + (b.runs_in_window || 0) + ' of ' + b.window_days + ' days so far.'
-        : ' A ranking needs ' + RANK_RULE.replace('the reference', refName(b)) + '; long lead times fill last.') +
-        ' The models above the line share one sample, so their numbers compare, but small differences may not be real.';
-    } else if (!windowSpec().ranked) {
-      head = 'Last ' + b.window_days + ' days only.';
-      text = ' Too short to rank; shown for a quick look.';
-    } else if (!isRanked(b)) {
-      head = 'Not ranked.';
-      text = ' No model has 90 % of its runs in this period.';
-    }
+    const [head, text] = noticeParts(b, !!windowSpec().ranked, refName(b));
     $('notice').hidden = !head;
     $('notice').replaceChildren(...(head ? [el('b', { text: head }), text] : []));
   }
@@ -366,8 +367,9 @@
     const met = S.m;
     const u = b.unit;
     $('board-cap').textContent = p.label + ', ' + leadLabel(S.lead);
-    $('board-sub').textContent = regionLabel() + ' · ' + pad2(S.run) + ' UTC runs · ' + b.window_days + ' days, ' + fmtDay(b.first_run) +
-      ' to ' + fmtDay(b.last_run) + ' · ' + (ranked ? 'ranked on ' + b.rank_metric.toUpperCase() : 'not ranked');
+    const span = (Array.isArray(b.lead_runs) && b.lead_runs[i]) || [b.first_run, b.last_run];
+    $('board-sub').textContent = regionLabel() + ' · ' + pad2(S.run) + ' UTC runs · ' + b.window_days + ' days, ' + fmtDay(span[0]) +
+      ' to ' + fmtDay(span[1]) + ' · ' + (ranked ? 'ranked on ' + b.rank_metric.toUpperCase() : 'not ranked');
 
     const has = (m) => m.rmse[i] !== null && m.rmse[i] !== undefined;
     const present = b.models.filter(has);

@@ -538,6 +538,7 @@ class Board(TypedDict):
     notes: NotRequired[list[str]]  # free-text notes for the page, e.g. a feed outage
     demo: NotRequired[bool]       # True while the window holds fewer runs than window_days: never ranked
     runs_in_window: NotRequired[int]  # distinct run dates with any scored case in the window, any lead
+    lead_runs: NotRequired[list[list[str]]]  # per lead: [oldest, newest] run date of that lead's window
 
 
 class StationsFile(TypedDict):
@@ -600,7 +601,7 @@ MANIFEST_EXAMPLE: Manifest = {
 }
 
 _MANIFEST_KEYS = tuple(Manifest.__annotations__)
-_BOARD_OPTIONAL = ("notes", "demo", "runs_in_window")
+_BOARD_OPTIONAL = ("notes", "demo", "runs_in_window", "lead_runs")
 _BOARD_KEYS = tuple(k for k in Board.__annotations__ if k not in _BOARD_OPTIONAL)
 _BOARD_MODEL_KEYS = tuple(BoardModel.__annotations__)
 _PER_LEAD_BOARD = ("cases", "runs_expected", "provisional_runs")
@@ -625,6 +626,10 @@ def validate_board(board: Mapping[str, Any], *, leads: Iterable[int] | None = tu
     for key in _PER_LEAD_BOARD:
         if len(board[key]) != n:
             raise SchemaError(f"board.{key}: {len(board[key])} entries for {n} leads")
+    if "lead_runs" in board:
+        spans = board["lead_runs"]
+        if len(spans) != n or any(len(x) != 2 or not (str(x[0]) <= str(x[1])) for x in spans):
+            raise SchemaError("board.lead_runs: one [oldest, newest] run date per lead")
     if board["param"] not in config.PARAMS or board["region"] not in config.REGIONS:
         raise SchemaError("board: unknown param or region")
     for m in board["models"]:

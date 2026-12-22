@@ -119,6 +119,25 @@ def test_ranking_needs_the_reference_and_three_models():
     assert {m["model"] for m in three["models"] if m["ranked"]} == {"ifs025", "gfs025", "gdps"}
 
 
+def test_board_names_each_leads_own_window():
+    """22 Dec 2026: a 7-day board read "7 days, 6 Dec to 22 Dec", the span over every lead. Each lead's window
+    is its own 7 run dates: at +240 h they end 10 days before those at +6 h."""
+    w7 = next(w for w in config.WINDOWS if w.days == 7)
+    now = datetime(2026, 12, 22, 9, 5, tzinfo=timezone.utc)
+    b = json_export.build_board(_complete_sums(date(2026, 11, 20), now, ["ifs025", "gfs025", "gdps"]), param="t2m",
+                                region="global", run_hour=0, window=w7, now=now, generated_at="x")
+    schema.validate_board(b)
+    spans = dict(zip(b["leads"], b["lead_runs"]))
+    for lead, (d0, d1) in spans.items():
+        assert (date.fromisoformat(d1) - date.fromisoformat(d0)).days == 6, lead
+        assert [d0, d1] == [x.isoformat() for x in aggregate.lead_window(0, lead, 7, now)[::6]]
+    assert (date.fromisoformat(spans[6][1]) - date.fromisoformat(spans[240][1])).days == 10
+    assert b["first_run"] <= spans[240][0] and spans[6][1] <= b["last_run"]
+    bad = dict(b, lead_runs=b["lead_runs"][:-1])
+    with pytest.raises(schema.SchemaError):
+        schema.validate_board(bad)
+
+
 def test_demo_runs_count_is_the_common_sample():
     """code/review N5: the 'runs' of a model in the demo's common sample is the common sample's count.
     21 Dec 2026: ICON with 1 of IFS's 3 runs (33% < 50%) is not in that sample; it is shown on its

@@ -331,6 +331,10 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
     if config.DEMO_UNTIL_FULL_WINDOW:
         board["demo"] = demo
         board["runs_in_window"] = runs_in
+    # first_run and last_run span every lead: 16 days on a 7-day board, since +240 h fills 10 days after +6 h.
+    # The page names the chosen lead's own window (22 Dec 2026).
+    board["lead_runs"] = [[dates_by_lead[lead][0].isoformat(), dates_by_lead[lead][-1].isoformat()]
+                          for lead in config.LEADS]
     if demo:
         why = (f"this window holds {runs_in} of {window.days} runs" if runs_in < window.days else
                f"fewer than {config.MIN_RANKED_MODELS} models, the reference "

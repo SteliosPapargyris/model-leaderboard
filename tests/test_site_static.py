@@ -372,6 +372,12 @@ process.stdout.write(JSON.stringify({
   leadersDemo: rows(demo).map((r) => r.id),
   leadersRanked: rows(ranked).map((r) => r.id + ':' + r.rank),
   leadersLegacy: rows(legacyRanked).map((r) => r.id),
+  notice: [
+    A.noticeParts({ demo: true, window_days: 7, runs_in_window: 3, ranked: false, models: [] }, false, 'IFS 0.25'),
+    A.noticeParts({ demo: false, window_days: 7, runs_in_window: 7, ranked: false, models: [] }, false, 'IFS 0.25'),
+    A.noticeParts({ demo: true, window_days: 30, runs_in_window: 28, ranked: false, models: [] }, true, 'IFS 0.25'),
+    A.noticeParts({ demo: true, window_days: 30, runs_in_window: 30, ranked: false, models: [] }, true, 'IFS 0.25'),
+    A.noticeParts(ranked, true, 'IFS 0.25')],
 }));
 """
     res = subprocess.run([NODE, "-e", script, str(SITE / "app.js")], check=True, capture_output=True, text=True)
@@ -391,6 +397,14 @@ process.stdout.write(JSON.stringify({
     # a ranked board orders by rank, "1" before "1=" before "3", whatever the RMSE
     assert out["leadersRanked"] == ["r:1", "q:1=", "p:3"]
     assert out["leadersLegacy"] == ["a"]
+    # a 7-day board is never ranked, preview or not; a 30-day preview says what is missing; a ranked board has none
+    share = "The models above the line share one sample"
+    (w7p, w7t), (w7, w7text), (part, partt), (full, fullt), (rk, rkt) = out["notice"]
+    assert w7p == w7 == "Last 7 days only." and share in w7t and share not in w7text
+    assert "Not ranked yet" not in w7t + w7text
+    assert part == "Not ranked yet." and "holds 28 of 30 days so far." in partt
+    assert full == "Not ranked yet." and "at least three models, IFS 0.25 among them, with 90 % of their runs" in fullt
+    assert (rk, rkt) == ("", "")
 
 
 def test_page_budgets_and_rules() -> None:
