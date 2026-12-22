@@ -159,7 +159,7 @@
     <li><strong>Lead time</strong> is the end of the 24 hours: +30 h (from +6 h) to +222 h for 00 UTC runs, +42 h to +234 h for 12 UTC runs. ICON and AICON stop at +174 h for 00 UTC runs and +162 h for 12 UTC runs, the last 24 hours before their +180 h.</li>
     <li><strong>Truth:</strong> each SYNOP station's own totals: its 24 h total, else its two 12 h totals, else its four 6 h totals, never a mix of lengths. METAR reports are not used for rain. A trace counts as 0.</li>
     <li><strong>Forecasts</strong> at the nearest native grid point, with no height correction. IFS, AIFS, GFS, ICON and AICON give totals since the start of the run, so a window is the end total minus the start total. GEM GDPS gives 24 h totals. AIGFS and CIRA GraphCast give 6 h totals, summed by four: the totals since the start in the AIGFS files differ from its own 6 h totals by up to 3.4 mm. GEML has no rain. Packing noise between &#8722;0.5 and 0 mm counts as 0; a window below &#8722;0.5 mm is left out.</li>
-    <li><strong>Quality control,</strong> counted under the board: a total outside 0 to 1000 mm; a station whose own totals for the same 24 hours disagree by more than 2 mm and 25 %; a total of 100 mm or more that no station within 150 km and no model forecast reaches a tenth of.</li>
+    <li><strong>Quality control,</strong> counted under the board: a total outside 0 to 1000 mm, or of exactly 999.9 mm, a code value and not a measurement; a station whose own totals for the same 24 hours disagree by more than 2 mm and 25 %; a total of 100 mm or more that no station within 150 km and no model forecast reaches a tenth of; a total of 0 mm where at least 2 stations within 50 km all have 5 mm or more and so does every model's forecast. A station is used as a neighbour only when its own total passes the first two checks.</li>
     <li><strong>Common sample:</strong> in each run, a station counts at a lead time only when every model there has a forecast for it.</li>
   </ul>
   <p>From the hits a (forecast and observed), false alarms b (forecast only), misses c (observed only) and correct negatives d, summed over the window:</p>
@@ -242,6 +242,7 @@
     <tbody>
       <tr><td>1</td><td>First version: the method described on this page.</td></tr>
       <tr><td>1</td><td>23 December 2026: 24 h rain boards, scored on events of 1, 10 and 50 mm against SYNOP totals and ranked on ETS at 1 mm, as described under 24 h rain.</td></tr>
+      <tr><td>1</td><td>23 December 2026: two more rain checks after looking at the first scored cases: 999.9 mm, which two Danish stations sent on dry days, is a code value; a 0 mm total is left out when the stations around it and every model are wet, as at Tivat on two days. All rain runs were scored again.</td></tr>
       <tr><td>1</td><td>23 December 2026: availability is judged per report type, only at the times our archive holds it. Before, SYNOP stations were judged on days before our SYNOP archive began and most failed; the past 31 days were scored again.</td></tr>
     </tbody>
   </table>

@@ -210,7 +210,7 @@ def _rain_board(region: str, run_hour: int, window: config.WindowSpec) -> dict:
         "mean_obs": [2.1] * len(leads), "runs_expected": [window.days] * len(leads),
         "provisional_runs": [min(config.PROVISIONAL_DAYS, window.days)] * len(leads),
         "qc_rejected": {"gross": int(rng.integers(0, 10)), "inconsistent": int(rng.integers(5, 60)),
-                        "unsupported": int(rng.integers(0, 3))},
+                        "unsupported": int(rng.integers(0, 3)), "contradicted": int(rng.integers(0, 3))},
         "models": out_models, "demo": False, "runs_in_window": window.days,
         "lead_runs": [[first.isoformat(), last.isoformat()] for _ in leads],
         "notes": [SYNTHETIC_NOTE],
