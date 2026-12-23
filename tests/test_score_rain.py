@@ -103,22 +103,51 @@ def test_truth_prefers_24h_never_mixes_and_flags():
     assert t.loc["S:5", "qc"] == srain.RAIN_QC["gross"]
 
 
-def test_unsupported_needs_a_neighbour_or_a_model():
+def _rain_file(data_dir, model: str, run: datetime, lead: int, values: dict[str, float]) -> None:
+    rows = [{"model": model, "model_version": None, "run_init": run, "lead_h": lead,
+             "valid_time": run + timedelta(hours=lead), "station_id": sid, "variable": "precip", "value": v,
+             "accum_h": 24.0, "cell_lat": 40.0, "cell_lon": 20.0, "cell_elev_m": None,
+             "source_url": "https://example.invalid/r", "retrieved_at": run} for sid, v in values.items()]
+    fc_rain.write_rain(schema.validate_frame(pd.DataFrame(rows), schema.FC), data_dir)
+
+
+def test_unsupported_needs_a_neighbour_or_a_model(data_dir):
     end = pd.Timestamp("2026-12-20 06:00Z")
-    st = pd.DataFrame({"station_id": ["S:1", "S:2", "S:3"], "lat": [39.6, 39.9, 39.6], "lon": [66.9, 67.3, 60.0],
+    st = pd.DataFrame({"station_id": ["S:00001", "S:00002", "S:00003"], "lat": [39.6, 39.9, 39.6], "lon": [66.9, 67.3, 60.0],
                        "is_europe": False, "is_greece": False})
-    truth = pd.DataFrame({"station_id": ["S:1", "S:2", "S:3"], "valid_time": end, "obs": [690.0, 0.2, 150.0],
+    truth = pd.DataFrame({"station_id": ["S:00001", "S:00002", "S:00003"], "valid_time": end, "obs": [690.0, 0.2, 150.0],
                           "truth": "2x12h", "qc": np.int8(0)})
     truth["nb_max"] = srain._neighbour_max(truth, st)
     assert truth["nb_max"].tolist()[:1] == [0.2] and np.isnan(truth["nb_max"][2])   # S:3 is 600 km away
-    run = pd.Timestamp("2026-12-19 00:00Z")
-    fc = pd.DataFrame({"model": ["a", "b"] * 3, "run_init": run, "lead_h": 30, "valid_time": end,
-                       "station_id": ["S:1", "S:1", "S:2", "S:2", "S:3", "S:3"],
-                       "value": [1.0, 2.0, 0.0, 0.0, 10.0, 16.0]})
-    p = srain.build_rain_pairs(fc, truth, st).drop_duplicates("station_id").set_index("station_id")["qc"]
-    assert p["S:1"] == srain.RAIN_QC["unsupported"]               # 690 mm: neighbour 0.2 mm, wettest model 2 mm
-    assert p["S:2"] == 0
-    assert p["S:3"] == 0                                          # 150 mm: one model gives 16 mm, over a tenth
+    run = datetime(2026, 12, 19, 0, tzinfo=timezone.utc)                         # +30 h ends at the window's end
+    assert srain.reference_runs(end) == [(run, 30), (datetime(2026, 12, 18, 12, tzinfo=timezone.utc), 42)]
+    _rain_file(data_dir, "ifs025", run, 30, {"S:00001": 1.0, "S:00002": 0.0, "S:00003": 10.0})
+    _rain_file(data_dir, "gfs025", run, 30, {"S:00001": 2.0, "S:00002": 0.0, "S:00003": 16.0})
+    q = srain.support_check(truth, data_dir).set_index("station_id")["qc"]
+    assert q["S:00001"] == srain.RAIN_QC["unsupported"]               # 690 mm: neighbour 0.2 mm, wettest model 2 mm
+    assert q["S:00002"] == 0
+    assert q["S:00003"] == 0                                          # 150 mm: one model gives 16 mm, over a tenth
+
+
+def test_support_is_one_decision_for_every_run(data_dir):
+    """Ponza's case: judged per run, a total was kept where that run came near it and left out elsewhere.
+    Now the newest forecasts decide, the same for every run."""
+    end = datetime(2026, 12, 21, 6, tzinfo=timezone.utc)
+    truth = pd.DataFrame({"station_id": ["S:00001", "S:00002", "S:00003"], "valid_time": pd.Timestamp(end),
+                          "obs": [258.0, 150.0, 5.0], "truth": "2x12h", "qc": np.int8(0), "nb_max": np.nan})
+    newest = {(datetime(2026, 12, 20, 0, tzinfo=timezone.utc), 30, "ifs025"): {"S:00001": 10.0, "S:00002": 20.0, "S:00003": 5.0},
+              (datetime(2026, 12, 19, 12, tzinfo=timezone.utc), 42, "gfs025"): {"S:00001": 20.0, "S:00002": 0.0, "S:00003": 5.0}}
+    older = datetime(2026, 12, 17, 0, tzinfo=timezone.utc)                     # +102 h: near S:1, dry at S:2
+    for (run, lead, model), v in newest.items():
+        _rain_file(data_dir, model, run, lead, v)
+    _rain_file(data_dir, "ifs025", older, 102, {"S:00001": 38.0, "S:00002": 0.0, "S:00003": 5.0})
+    t = srain.support_check(truth, data_dir)
+    assert t.set_index("station_id")["qc"].tolist() == [srain.RAIN_QC["unsupported"], 0, 0]
+    st = stations_frame(ids=["S:00001", "S:00002", "S:00003"])
+    for run, lead in [(older, 102), (datetime(2026, 12, 20, 0, tzinfo=timezone.utc), 30)]:
+        fc = io.read_frame(fc_rain.rain_path("ifs025", run, data_dir), schema.FC)
+        p = srain.build_rain_pairs(fc, t, st).set_index("station_id")["qc"]
+        assert p["S:00001"] == srain.RAIN_QC["unsupported"] and p["S:00002"] == 0, (run, p.to_dict())
 
 
 def test_rain_score_end_to_end(scored):
@@ -179,12 +208,13 @@ def test_sample_cases_for_the_journal(scored):
     a = srain.sample_cases(pairs, seed=2026120100)
     b = srain.sample_cases(pairs, seed=2026120100)
     pd.testing.assert_frame_equal(a, b)                                  # seeded: the same cases each time
-    assert a["kind"].tolist() == ["random"] * 3 + ["wettest obs", "wettest forecast"] + ["left out"] * 2
+    assert a["kind"].tolist() == (["random"] * 3 + ["wettest obs", "wettest forecast"]
+                                  + ["left out, gross", "left out, inconsistent"])
     wet = a.loc[a["kind"] == "wettest obs"].iloc[0]
     assert wet["station_id"] == "S:10004" and wet["obs"] == 60.0 and wet["ifs025"] == 60.0
     assert wet["gfs025"] == 30.0 and wet["aifs_single"] == 61.5
     assert (a.loc[a["kind"] == "random", "qc"] == 0).all()
-    assert set(a.loc[a["kind"] == "left out", "station_id"]) == {"S:10010", "S:10011"}
+    assert a.loc[a["kind"].str.startswith("left out"), "station_id"].tolist() == ["S:10010", "S:10011"]
     assert srain.sample_cases(pairs.iloc[:0]).empty
 
 

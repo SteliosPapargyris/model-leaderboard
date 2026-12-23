@@ -19,10 +19,14 @@ not used. Three checks, each counted on the board:
   22 Dec after 17 mm in the 6 h to 21 Dec 12 UTC (local archive and the SYNOP text from Ogimet, RECORD.md
   23 Dec 2026);
 - unsupported: a total of at least RAIN_SUPPORT_MM that no station within RAIN_SUPPORT_KM and no model
-  forecast for the case reaches a tenth of (RAIN_SUPPORT_SHARE). Samarkand sent 690 mm in the 12 h to
+  reaches a tenth of (RAIN_SUPPORT_SHARE), the models read in their newest forecast for the window (the
+  00 UTC run at +30 h and the 12 UTC run at +42 h, reference_runs). Samarkand sent 690 mm in the 12 h to
   20 Dec 2026 06 UTC after 0 mm in the 12 h before (local archive, 22 Dec 2026). The rule follows the
   dossier's gross departure check (6.4 step 4), turned around so that one model that comes close keeps
-  the value: a total no model and no neighbour comes near is taken as an error, not as a miss.
+  the value: a total no model and no neighbour comes near is taken as an error, not as a miss. It is
+  decided once per station and window (support_check), so every run and lead is scored on the same
+  totals: decided per run, Ponza's 258 mm to 21 Dec 2026 06 UTC was kept in the runs where one forecast
+  came within a tenth and left out in the others (RECORD.md 23 Dec 2026).
 
 The gross check also fails a total of exactly a code value (config.RAIN_CODE_VALUES_MM: 999.9 mm from
 Billund and Aarhus, 21 and 22 Dec 2026). Only totals that pass gross and inconsistent count as neighbours.
@@ -236,10 +240,58 @@ def recent_ends(now: datetime, k: int = RECENT_WINDOWS) -> list[datetime]:
     return [end - timedelta(days=i) for i in range(k)]
 
 
+def reference_runs(end: datetime) -> list[tuple[datetime, int]]:
+    """(run, lead) of the newest run of each run hour that forecasts the window ending at ``end``: for a
+    window to 06 UTC, the 00 UTC run of the day before at +30 h and the 12 UTC run two days before at +42 h."""
+    end = pd.Timestamp(end).to_pydatetime()
+    out = []
+    for h in config.RUN_HOURS:
+        lead = config.rain_leads(h)[0]
+        run = end - timedelta(hours=lead)
+        if run.hour == h:
+            out.append((run, lead))
+    return out
+
+
+def support_check(truth: pd.DataFrame, data_dir: Path | None = None) -> pd.DataFrame:
+    """``truth`` with the unsupported bit set, once per station and window: a total of at least
+    RAIN_SUPPORT_MM is supported when another usable station within RAIN_SUPPORT_KM (nb_max) or one model's
+    forecast from the reference runs reaches RAIN_SUPPORT_SHARE of it. The same decision holds for every
+    run and lead, so the truth does not depend on the forecast being judged."""
+    if not len(truth):
+        return truth
+    t = truth.copy()
+    o = t["obs"].astype("float64")
+    need = o >= config.RAIN_SUPPORT_MM
+    ref = pd.Series(np.nan, index=t.index, dtype="float64")
+    for end, g in t.loc[need].groupby("valid_time"):
+        ids = sorted(set(g["station_id"]))
+        best: dict[str, float] = {}
+        for run, lead in reference_runs(end):
+            for m in config.RAIN_MODEL_IDS:
+                if lead not in config.model_rain_leads(m, run.hour) or not fc_rain.rain_exists(m, run, data_dir):
+                    continue
+                f = io.read_frame(fc_rain.rain_path(m, run, data_dir), schema.FC,
+                                  filters=[("station_id", "in", ids)])
+                f = f.loc[f["lead_h"].astype(int) == lead]
+                for sid, v in zip(f["station_id"], f["value"].astype("float64")):
+                    if np.isfinite(v) and v > best.get(sid, -np.inf):
+                        best[sid] = float(v)
+        ref.loc[g.index] = g["station_id"].map(best).astype("float64")
+    share = config.RAIN_SUPPORT_SHARE * o
+    supported = (t["nb_max"].astype("float64") >= share) | (ref >= share)
+    bad = need & ~supported
+    t["qc"] = (t["qc"].astype("int64") | np.where(bad, RAIN_QC["unsupported"], 0)).astype("int8")
+    if need.any():
+        log.info("rain support: %d of %d totals of %.0f mm or more have no station or newest forecast near "
+                 "them", int(bad.sum()), int(need.sum()), config.RAIN_SUPPORT_MM)
+    return t
+
+
 def build_rain_pairs(fc: pd.DataFrame, truth: pd.DataFrame, stations: pd.DataFrame) -> pd.DataFrame:
     """PAIRS_RAIN rows: forecasts joined with truth on (station, valid time). A case (run, lead, station)
     is kept only when every model present at its (run, lead) has a forecast there (event equalisation);
-    qc then carries the truth's bits and the unsupported bit, which needs every model's forecast."""
+    qc carries the truth's bits (rain_truth, support_check), the same in every run."""
     if not len(fc) or not len(truth):
         return pd.DataFrame({f.name: pd.Series(dtype="object") for f in PAIRS_RAIN})
     f = fc[["model", "run_init", "lead_h", "valid_time", "station_id", "value"]].rename(columns={"value": "fc"})
@@ -251,12 +303,6 @@ def build_rain_pairs(fc: pd.DataFrame, truth: pd.DataFrame, stations: pd.DataFra
     key = ["run_init", "lead_h", "station_id"]
     held = p.groupby(key)["model"].transform("nunique")
     p = p.loc[held == p["present"]].copy()
-    wettest = p.groupby(key)["fc"].transform("max").astype("float64")
-    o = p["obs"].astype("float64")
-    need = o >= config.RAIN_SUPPORT_MM
-    share = config.RAIN_SUPPORT_SHARE * o
-    supported = (wettest >= share) | (p["nb_max"].astype("float64") >= share)
-    p["qc"] = (p["qc"].astype("int64") | np.where(need & ~supported, RAIN_QC["unsupported"], 0)).astype("int8")
     st = stations.drop_duplicates("station_id").set_index("station_id")[["is_europe", "is_greece"]]
     p = p.join(st, on="station_id", how="inner")
     p["run_hour"] = p["run_init"].dt.hour.astype("int8")
@@ -384,6 +430,7 @@ def rain_score_runs(runs: Sequence[datetime] | None = None, *, force: bool = Fal
             log.info("rain windows left out, under %.0f%% of the %d stations of the busiest: %s",
                      100 * config.RAIN_WINDOW_MIN_SHARE, int(n.max()), thin)
         truth = truth.loc[truth["valid_time"].map(lambda t: pd.Timestamp(t) in held)]
+    truth = support_check(truth, data_dir)
     written = 0
     # Rain files hold every station (about 11,700); only SYNOP stations with a truth are read (about 2,500).
     only = [("station_id", "in", sorted(set(truth["station_id"])))] if len(truth) else None
@@ -412,8 +459,8 @@ def rain_score_runs(runs: Sequence[datetime] | None = None, *, force: bool = Fal
 def sample_cases(pairs: pd.DataFrame, k: int = 3, seed: int = 0) -> pd.DataFrame:
     """A few cases of one run to read in the journal and check by hand: k used cases drawn at random
     (seeded, so a redone run shows the same ones), the wettest observed and the wettest forecast used
-    case, and the wettest case of up to 2 stations a check left out. One row a case: its key, obs, truth, qc and one column a
-    model, in mm."""
+    case, and for each check the wettest case it left out (one that only this check left out where there
+    is one; each station once). One row a case: its key, obs, truth, qc and one column a model, in mm."""
     if not len(pairs):
         return pd.DataFrame()
     key = ["lead_h", "valid_time", "station_id"]
@@ -429,9 +476,16 @@ def sample_cases(pairs: pd.DataFrame, k: int = 3, seed: int = 0) -> pd.DataFrame
         picks.append(used.loc[[used["obs"].idxmax()]].assign(kind="wettest obs"))
         picks.append(used.loc[[used[models].max(axis=1).idxmax()]].assign(kind="wettest forecast"))
     left = wide.loc[wide["qc"] != 0]
-    if len(left):
-        picks.append(left.sort_values("obs", ascending=False).drop_duplicates("station_id").head(2)
-                     .assign(kind="left out"))
+    seen: set[str] = set()
+    for name, bit in RAIN_QC.items():
+        q = left["qc"].astype("int64")
+        has = ((q & bit) > 0) & ~left["station_id"].isin(seen)
+        only = has & (q == bit)
+        c = left.loc[only] if only.any() else left.loc[has]
+        if len(c):
+            pick = c.loc[[c["obs"].idxmax()]]
+            seen.add(pick["station_id"].iloc[0])
+            picks.append(pick.assign(kind=f"left out, {name}"))
     return pd.concat(picks, ignore_index=True)[["kind"] + key + ["obs", "truth", "qc"] + models]
 
 

@@ -721,7 +721,7 @@ RAIN_CODE_VALUES_MM: tuple[float, ...] = (999.9,)
 #: pairs held 3 (RECORD.md, 23 Dec 2026). The same 50 % as the availability feed slots.
 RAIN_WINDOW_MIN_SHARE = 0.5
 #: Stored with each rain pairs file: a change makes rain-score redo every run of its window.
-RAIN_QC_VERSION = "rain checks, 23 Dec 2026: code values; shorter totals are a floor; held windows"
+RAIN_QC_VERSION = "rain checks, 23 Dec 2026: code values; shorter totals are a floor; held windows; one support decision"
 RAIN_SUPPORT_MM = 100.0
 RAIN_SUPPORT_KM = 150.0
 RAIN_SUPPORT_SHARE = 0.1
