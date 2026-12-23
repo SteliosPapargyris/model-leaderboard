@@ -267,3 +267,16 @@ def test_recent_ends_are_closed_windows():
     assert srain.recent_ends(now, 2) == [datetime(2026, 12, 22, 6, tzinfo=timezone.utc),
                                          datetime(2026, 12, 21, 6, tzinfo=timezone.utc)]
     assert srain.recent_ends(now + timedelta(minutes=30), 1) == [datetime(2026, 12, 23, 6, tzinfo=timezone.utc)]
+
+
+def test_a_run_left_with_no_cases_keeps_no_old_counts(tmp_path):
+    run = datetime(2026, 12, 1, 0, tzinfo=timezone.utc)
+    row = {"date": run.date(), "run_hour": 0, "model": "ifs025", "region": "global", "lead_h": 30,
+           "threshold_mm": 1.0, "n": 7, "hits": 1, "false_alarms": 0, "misses": 0, "sum_f": 7.0, "sum_o": 7.0,
+           "rej_gross": 0, "rej_inconsistent": 0, "rej_unsupported": 0}
+    srain.write_rain_sums(pd.DataFrame([row]), run, tmp_path)
+    srain.write_rain_sums(pd.DataFrame([{**row, "run_hour": 12}]), run.replace(hour=12), tmp_path)
+    srain.write_rain_sums(srain.daily_rain_sums(pd.DataFrame()), run, tmp_path)       # 00Z now empty
+    assert set(srain.read_rain_sums(run.date(), run.date(), tmp_path)["run_hour"].astype(int)) == {12}
+    srain.write_rain_sums(srain.daily_rain_sums(pd.DataFrame()), run.replace(hour=12), tmp_path)
+    assert len(srain.read_rain_sums(run.date(), run.date(), tmp_path)) == 0

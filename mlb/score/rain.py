@@ -329,7 +329,8 @@ def _with_rej(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def write_rain_sums(sums: pd.DataFrame, run: datetime, data_dir: Path | None = None) -> Path | None:
-    """Replace this run's rows (its run hour on its date) in the date's RAIN_SUMS file."""
+    """Replace this run's rows (its run hour on its date) in the date's RAIN_SUMS file; with no rows left,
+    the file is removed, so a run whose windows all left the sample keeps no old counts."""
     run = run.astimezone(timezone.utc)
     path = rain_sums_path(run.date(), data_dir)
     old = _with_rej(pd.read_parquet(path)) if path.exists() else None
@@ -337,6 +338,7 @@ def write_rain_sums(sums: pd.DataFrame, run: datetime, data_dir: Path | None = N
         old = old.loc[old["run_hour"].astype(int) != run.hour]
     frames = [f for f in (old, sums) if f is not None and len(f)]
     if not frames:
+        path.unlink(missing_ok=True)
         return None
     df = pd.concat(frames, ignore_index=True)
     return _write(df, path, RAIN_SUMS)
