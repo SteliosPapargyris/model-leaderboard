@@ -175,6 +175,79 @@ def test_demo_common_sample_when_every_model_has_the_same_record():
     assert "shorter record" not in b["notes"][0]
 
 
+def test_shared_days_count_days_with_checks():
+    """23 Dec 2026: the page's day counts. A shared run date with no station check (n = 0, as on the Greek
+    boards) is a run, not a day scored; shared_days counts only days with checks."""
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+    rows = []
+    for d, n in ((date(2026, 12, 18), 5), (date(2026, 12, 19), 0)):
+        for m in ("ifs025", "icon"):
+            rows.append(dict(date=d, run_hour=12, model=m, variable="t2m", region="global", lead_h=6, n=n,
+                             sum_e=0.0, sum_e2=float(n), sum_abs_e=float(n), sum_f=0.0, sum_f2=0.0, sum_o=0.0,
+                             sum_o2=0.0, sum_fo=0.0, n_large_err=0))
+    b = json_export.build_board(pd.DataFrame(rows), param="t2m", region="global", run_hour=12,
+                                window=config.WINDOWS[0], now=now, generated_at="x")
+    schema.validate_board(b)
+    assert {m["model"]: m["runs"][0] for m in b["models"] if m["model"] in ("ifs025", "icon")} == {"ifs025": 2, "icon": 2}
+    assert b["shared_days"][0] == 1 and len(b["shared_days"]) == len(b["leads"])
+    # a model's own count of days scored leaves out the date with no check too (fix check, 23 Dec 2026)
+    assert {m["model"]: m["days"][0] for m in b["models"] if m["model"] in ("ifs025", "icon")} == {"ifs025": 1, "icon": 1}
+
+
+def test_own_days_below_the_line_count_days_with_checks():
+    """Fix check P2, 23 Dec 2026: a model below the line on 2 run dates, only one of them with station checks,
+    is scored on one day; "days" says 1 where "runs" says 2. The page showed "3 of 7 days" in such a case."""
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+    rows = []
+    for k in range(7):
+        d = date(2026, 12, 13) + timedelta(days=k)
+        for m in ("ifs025", "aifs_single", "gfs025") + (("icon",) if k >= 5 else ()):
+            n = 5 if k in (0, 2, 4, 6) else 0
+            rows.append(dict(date=d, run_hour=0, model=m, variable="mslp", region="greece", lead_h=6, n=n,
+                             sum_e=0.0, sum_e2=float(n), sum_abs_e=float(n), sum_f=0.0, sum_f2=0.0, sum_o=0.0,
+                             sum_o2=0.0, sum_fo=0.0, n_large_err=0))
+    w = config.WindowSpec("7d", 7, False, "7 days")
+    b = json_export.build_board(pd.DataFrame(rows), param="mslp", region="greece", run_hour=0, window=w, now=now,
+                                generated_at="x")
+    schema.validate_board(b)
+    icon = next(m for m in b["models"] if m["model"] == "icon")
+    i = b["leads"].index(6)
+    assert not icon["in_sample"][i] and icon["runs"][i] == 2 and icon["days"][i] == 1
+    assert b["shared_days"][i] == 3   # the window at +6 h is 14 to 20 Dec: checks on 15, 17 and 19 Dec
+
+
+def test_runs_in_window_is_written_with_the_preview_rule_off(monkeypatch):
+    """Fix check code/N6, 23 Dec 2026: the page caps day counts by runs_in_window, so the board carries it
+    whether or not previews are on."""
+    monkeypatch.setattr(config, "DEMO_UNTIL_FULL_WINDOW", False)
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+    rows = [dict(date=date(2026, 12, 18), run_hour=12, model="ifs025", variable="t2m", region="global", lead_h=6,
+                 n=5, sum_e=0.0, sum_e2=5.0, sum_abs_e=5.0, sum_f=0.0, sum_f2=0.0, sum_o=0.0, sum_o2=0.0,
+                 sum_fo=0.0, n_large_err=0)]
+    b = json_export.build_board(pd.DataFrame(rows), param="t2m", region="global", run_hour=12,
+                                window=config.WINDOWS[0], now=now, generated_at="x")
+    schema.validate_board(b)
+    assert b["runs_in_window"] == 1 and "demo" not in b
+
+
+def test_shared_days_on_a_full_board_are_the_common_dates():
+    """On a board that is not a preview, "runs" is each model's own count: 30 for a model with every run, while
+    the models above the line are scored on the 29 dates they all share. shared_days gives the 29."""
+    models = json_export.board_models("t2m", 0)
+    now = datetime(2026, 11, 1, 12, tzinfo=timezone.utc) + timedelta(days=35)
+    sums = _complete_sums(date(2026, 11, 1), now, models)
+    w = config.WINDOWS[0]
+    gap = json_export.window_dates(0, w.days, now)[6][3]
+    sums = sums.loc[~((sums["model"] == models[1]) & (sums["lead_h"] == 6) & (sums["date"] == gap))]
+    b = json_export.build_board(sums, param="t2m", region="global", run_hour=0, window=w, now=now, generated_at="x")
+    schema.validate_board(b)
+    assert not b["demo"]
+    i = b["leads"].index(6)
+    runs = {m["model"]: m["runs"][i] for m in b["models"] if m["in_sample"][i]}
+    assert runs[models[1]] == w.days - 1 and runs[models[0]] == w.days
+    assert b["shared_days"][i] == w.days - 1
+
+
 def test_runs_in_window_counts_per_lead():
     dates = {6: [date(2026, 12, 1), date(2026, 12, 2)], 240: [date(2026, 11, 22), date(2026, 11, 23)]}
     sums = pd.DataFrame({"lead_h": [6, 6, 240, 240], "n": [1, 1, 1, 1],

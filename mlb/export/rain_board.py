@@ -115,7 +115,7 @@ def score_rain_lead(rows: pd.DataFrame, dates: Sequence[date], *, models: Sequen
     ref = config.REFERENCE_MODEL
     out: dict[str, dict[str, Any]] = {}
     for m in models:
-        res: dict[str, Any] = {"runs": 0, "n": 0, "dates": [], "in_sample": False, "rank": None,
+        res: dict[str, Any] = {"runs": 0, "days": 0, "n": 0, "dates": [], "in_sample": False, "rank": None,
                                **{k: None for k in RAIN_DECIMALS}}
         out[m] = res
         if m not in frames:
@@ -126,6 +126,8 @@ def score_rain_lead(rows: pd.DataFrame, dates: Sequence[date], *, models: Sequen
         res.update(_scores(sums))
         n = sums[rthr]["n"]
         res.update(runs=len(own), n=int(n), dates=list(use), in_sample=bool(m in ranked and common))
+        # own run dates with a station total, as rank.ModelLead.days (fix check, 23 Dec 2026)
+        res["days"] = int(np.count_nonzero(frames[m].daily(rthr, own)["n"] > 0)) if own else 0
         res["mean_fc"] = srain._f(sums[rthr]["sum_f"] / n) if n else None
         if m == ref or ref not in frames:
             continue
@@ -139,9 +141,10 @@ def score_rain_lead(rows: pd.DataFrame, dates: Sequence[date], *, models: Sequen
         if np.count_nonzero(da["n"] > 0) > config.BOOTSTRAP.block_days and res["ets_diff"] is not None:
             lo, hi = srain.resampled_ets_diff(da, frames[ref].daily(rthr, paired), key=(*key, "skill", m))
             res["ets_diff_lo"], res["ets_diff_hi"] = lo, hi
-    lead_cases, events, mean_obs = 0, {t: 0 for t in THRESHOLDS}, None
+    lead_cases, events, mean_obs, shared_days = 0, {t: 0 for t in THRESHOLDS}, None, 0
     if ranked and common:
         first = frames[ranked[0]]
+        shared_days = int(np.count_nonzero(first.daily(rthr, common)["n"] > 0))
         for t in THRESHOLDS:
             s = first.sums(t, common)
             events[t] = int(s["hits"] + s["misses"])
@@ -164,7 +167,8 @@ def score_rain_lead(rows: pd.DataFrame, dates: Sequence[date], *, models: Sequen
                 leader = m
         for m, label in zip(order, rank.competition_ranks(order, ties)):
             out[m]["rank"] = label
-    return {"models": out, "cases": lead_cases, "events": events, "mean_obs": mean_obs, "common": common}
+    return {"models": out, "cases": lead_cases, "events": events, "mean_obs": mean_obs, "common": common,
+            "shared_days": shared_days}
 
 
 def build_rain_board(sums: pd.DataFrame, *, region: str, run_hour: int, window: config.WindowSpec, now: datetime,
@@ -188,8 +192,8 @@ def build_rain_board(sums: pd.DataFrame, *, region: str, run_hour: int, window: 
     ranked_window = window.ranked and not demo
     by_lead = {int(k): g for k, g in s.groupby("lead_h")} if len(s) else {}
     per_model: dict[str, dict[str, list]] = {
-        m: {k: [] for k in ("rank", *RAIN_DECIMALS, "runs", "in_sample")} for m in models}
-    cases, provisional, used, short = [], [], [], set()
+        m: {k: [] for k in ("rank", *RAIN_DECIMALS, "runs", "days", "in_sample")} for m in models}
+    cases, provisional, used, short, shared = [], [], [], set(), []
     events: dict[str, list[int]] = {f"{t:g}": [] for t in THRESHOLDS}
     mean_obs: list[float | None] = []
     rej = {k: 0 for k in srain.RAIN_QC}
@@ -204,6 +208,7 @@ def build_rain_board(sums: pd.DataFrame, *, region: str, run_hour: int, window: 
         res = score_rain_lead(rows, dates, models=models, eligible=lead_eligible, ranked_window=ranked_window,
                               key=(config.RAIN_ID, region, run_hour, window.id, lead))
         cases.append(res["cases"])
+        shared.append(res["shared_days"])
         for t in THRESHOLDS:
             events[f"{t:g}"].append(res["events"][t])
         mean_obs.append(rnd(res["mean_obs"], 2))
@@ -225,6 +230,7 @@ def build_rain_board(sums: pd.DataFrame, *, region: str, run_hour: int, window: 
                     v = None
                 pm[k].append(rnd(v, nd))
             pm["runs"].append(int(len(ml["dates"]) if demo and ml["n"] else ml["runs"]))
+            pm["days"].append(int(ml["days"]))
             pm["in_sample"].append(bool(ml["in_sample"] and ml["n"]))
     first_run = min(used).isoformat() if used else None
     last_run = max(used).isoformat() if used else None
@@ -241,7 +247,7 @@ def build_rain_board(sums: pd.DataFrame, *, region: str, run_hour: int, window: 
         "first_run": first_run, "last_run": last_run, "leads": leads,
         "thresholds_mm": [float(t) for t in THRESHOLDS], "cases": cases, "events": events, "mean_obs": mean_obs,
         "runs_expected": [window.days] * len(leads), "provisional_runs": provisional, "qc_rejected": rej,
-        "models": out_models, "demo": demo, "runs_in_window": runs_in,
+        "models": out_models, "demo": demo, "runs_in_window": runs_in, "shared_days": shared,
         "lead_runs": [[dates_by_lead[lead][0].isoformat(), dates_by_lead[lead][-1].isoformat()] for lead in leads],
     }
     if demo:

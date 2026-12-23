@@ -277,8 +277,8 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
     by_lead = {int(k): g for k, g in s.groupby("lead_h")} if len(s) else {}
     dec = schema.JSON_DECIMALS
     per_model: dict[str, dict[str, list]] = {
-        m: {k: [] for k in ("rank", *schema.BOARD_METRICS, "runs", "in_sample")} for m in models}
-    cases, provisional, used = [], [], []
+        m: {k: [] for k in ("rank", *schema.BOARD_METRICS, "runs", "days", "in_sample")} for m in models}
+    cases, provisional, used, shared = [], [], [], []
     for lead in config.LEADS:
         dates = dates_by_lead[lead]
         rows = by_lead.get(lead, s.iloc[0:0] if len(s) else s)
@@ -290,6 +290,7 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
                               metric=spec.rank_metric, has_large=spec.large_error is not None,
                               key=(param, region, run_hour, window.id, lead))
         cases.append(res.cases)
+        shared.append(res.shared_days)
         provisional.append(sum(1 for d in dates if aggregate.is_provisional(d, run_hour, lead, now)))
         for m in models:
             ml = res.models[m]
@@ -308,6 +309,7 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
             # demo: every model is scored on the common sample, so show that sample's run count, not
             # the model's own (review C5, review N5, 20 Dec 2026)
             pm["runs"].append(int(len(ml.dates) if demo and ml.n else ml.runs))
+            pm["days"].append(int(ml.days))
             # the page's headline cards and table groups compare only the models in the common sample
             pm["in_sample"].append(bool(ml.in_sample and ml.n))
     first_run = min(used).isoformat() if used else None
@@ -327,10 +329,14 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
         "provisional_runs": provisional,
         "qc_rejected": {name: int((qc_rejected or {}).get(name, 0)) for name in schema.QC_FLAGS},
         "models": out_models,
+        # the days the models above the line share at each lead, counted as days with station checks; "runs"
+        # gives each model's own count on full boards (23 Dec 2026: the page showed 7/7 for a score from 6 days)
+        "shared_days": shared,
     }
+    # runs_in_window also with the preview rule off: the page caps day counts by it (fix check, 23 Dec 2026)
+    board["runs_in_window"] = runs_in
     if config.DEMO_UNTIL_FULL_WINDOW:
         board["demo"] = demo
-        board["runs_in_window"] = runs_in
     # first_run and last_run span every lead: 16 days on a 7-day board, since +240 h fills 10 days after +6 h.
     # The page names the chosen lead's own window (22 Dec 2026).
     board["lead_runs"] = [[dates_by_lead[lead][0].isoformat(), dates_by_lead[lead][-1].isoformat()]

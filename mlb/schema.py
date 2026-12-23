@@ -515,6 +515,7 @@ class BoardModel(TypedDict):
     activity: list[float | None]  # median over stations of sd(f) / sd(o) (dossier 6.9)
     large_err_share: list[float | None]  # share of cases with |e| > large_error, 0..1
     runs: list[int]               # runs of this model that entered each lead
+    days: NotRequired[list[int]]  # own run dates with at least one station check, per lead (23 Dec 2026)
     in_sample: list[bool]         # scored on the lead's common sample (like-for-like group); False: own runs
 
 
@@ -542,6 +543,7 @@ class Board(TypedDict):
     demo: NotRequired[bool]       # True while the window holds fewer runs than window_days: never ranked
     runs_in_window: NotRequired[int]  # distinct run dates with any scored case in the window, any lead
     lead_runs: NotRequired[list[list[str]]]  # per lead: [oldest, newest] run date of that lead's window
+    shared_days: NotRequired[list[int]]  # per lead: days with station checks the models above the line share
 
 
 class StationsFile(TypedDict):
@@ -605,9 +607,10 @@ MANIFEST_EXAMPLE: Manifest = {
 
 _MANIFEST_KEYS = tuple(Manifest.__annotations__)
 _PARAM_OPTIONAL = ("kind", "leads", "thresholds_mm")   # NotRequired is lost under postponed annotations
-_BOARD_OPTIONAL = ("notes", "demo", "runs_in_window", "lead_runs")
+_BOARD_OPTIONAL = ("notes", "demo", "runs_in_window", "lead_runs", "shared_days")
 _BOARD_KEYS = tuple(k for k in Board.__annotations__ if k not in _BOARD_OPTIONAL)
-_BOARD_MODEL_KEYS = tuple(BoardModel.__annotations__)
+_BOARD_MODEL_OPTIONAL = ("days",)
+_BOARD_MODEL_KEYS = tuple(k for k in BoardModel.__annotations__ if k not in _BOARD_MODEL_OPTIONAL)
 _PER_LEAD_BOARD = ("cases", "runs_expected", "provisional_runs")
 _PER_LEAD_MODEL = ("rank", *BOARD_METRICS, "runs", "in_sample")
 
@@ -634,13 +637,15 @@ def validate_board(board: Mapping[str, Any], *, leads: Iterable[int] | None = tu
         spans = board["lead_runs"]
         if len(spans) != n or any(len(x) != 2 or not (str(x[0]) <= str(x[1])) for x in spans):
             raise SchemaError("board.lead_runs: one [oldest, newest] run date per lead")
+    if "shared_days" in board and len(board["shared_days"]) != n:
+        raise SchemaError(f"board.shared_days: {len(board['shared_days'])} entries for {n} leads")
     if board["param"] not in config.PARAMS or board["region"] not in config.REGIONS:
         raise SchemaError("board: unknown param or region")
     for m in board["models"]:
         _need_keys(m, _BOARD_MODEL_KEYS, f"board.models[{m.get('model')}]")
         if m["model"] not in config.MODELS:
             raise SchemaError(f"board: unknown model {m['model']!r}")
-        for key in _PER_LEAD_MODEL:
+        for key in (*_PER_LEAD_MODEL, *(k for k in _BOARD_MODEL_OPTIONAL if k in m)):
             if len(m[key]) != n:
                 raise SchemaError(f"board.models[{m['model']}].{key}: {len(m[key])} entries for {n} leads")
         for r in m["rank"]:
@@ -666,7 +671,7 @@ _RAIN_PER_LEAD_MODEL = ("rank", *RAIN_DECIMALS, "runs", "in_sample")
 def validate_rain_board(board: Mapping[str, Any]) -> None:
     """Structural check of a rain board object (24 h precipitation)."""
     _need_keys(board, _RAIN_BOARD_KEYS, "rain board")
-    extra = set(board) - set(_RAIN_BOARD_KEYS) - {"notes"}
+    extra = set(board) - set(_RAIN_BOARD_KEYS) - {"notes", "shared_days"}
     if extra:
         raise SchemaError(f"rain board: unexpected keys {sorted(extra)}")
     if board["param"] != config.RAIN_ID or board["region"] not in config.REGIONS:
@@ -674,8 +679,8 @@ def validate_rain_board(board: Mapping[str, Any]) -> None:
     if list(board["leads"]) != list(config.rain_leads(int(board["run_hour"]))):
         raise SchemaError("rain board: leads differ from config.rain_leads")
     n = len(board["leads"])
-    for key in ("cases", "mean_obs", "runs_expected", "provisional_runs", "lead_runs"):
-        if len(board[key]) != n:
+    for key in ("cases", "mean_obs", "runs_expected", "provisional_runs", "lead_runs", "shared_days"):
+        if key in board and len(board[key]) != n:
             raise SchemaError(f"rain board.{key}: {len(board[key])} entries for {n} leads")
     if sorted(board["events"]) != sorted(f"{t:g}" for t in config.RAIN_THRESHOLDS_MM) or \
             any(len(v) != n for v in board["events"].values()):
@@ -686,7 +691,7 @@ def validate_rain_board(board: Mapping[str, Any]) -> None:
         _need_keys(m, ("model", "ranked", "version_break", *_RAIN_PER_LEAD_MODEL), f"rain board.models[{m.get('model')}]")
         if m["model"] not in config.RAIN_MODEL_IDS:
             raise SchemaError(f"rain board: model {m['model']!r} has no rain")
-        for key in _RAIN_PER_LEAD_MODEL:
+        for key in (*_RAIN_PER_LEAD_MODEL, *(k for k in _BOARD_MODEL_OPTIONAL if k in m)):
             if len(m[key]) != n:
                 raise SchemaError(f"rain board.models[{m['model']}].{key}: {len(m[key])} entries for {n} leads")
         for r in m["rank"]:

@@ -180,6 +180,8 @@ def test_rain_board_ranks_on_ets(scored):
     m = {x["model"]: x for x in b["models"]}
     i = b["leads"].index(222)
     assert b["runs_in_window"] == 5 and b["lead_runs"][i] == ["2026-12-01", "2026-12-05"]
+    assert b["shared_days"][i] == 5
+    assert all(x["days"][i] == 5 for x in b["models"] if x["runs"][i])   # own dates with a total, 23 Dec 2026
     assert b["cases"][i] == 5 * 10 and b["events"]["1"][i] == 5 * 6 and b["events"]["10"][i] == 5 * 3
     assert m["ifs025"]["ets1"][i] == pytest.approx(1.0)
     assert m["gfs025"]["ets1"][i] == pytest.approx(2 / 3, abs=1e-3)

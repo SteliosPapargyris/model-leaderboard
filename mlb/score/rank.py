@@ -40,6 +40,9 @@ class ModelLead:
     """One model at one lead of one board."""
 
     runs: int = 0
+    # own run dates with at least one station check: runs counts Greek run dates with none (n = 0 rows), so a
+    # model below the line showed "3 of 7 days" for a score from one day (fix check, 23 Dec 2026)
+    days: int = 0
     rank: str | None = None
     rmse: float | None = None
     mae: float | None = None
@@ -58,6 +61,9 @@ class LeadResult:
     cases: int
     common_dates: list[date]
     models: dict[str, ModelLead]
+    # days of common_dates with at least one station check: Greek boards keep run dates with none (n = 0
+    # rows), so len(common_dates) can be 20 where 4 days hold checks (23 Dec 2026, for the page's day counts)
+    shared_days: int = 0
 
 
 def model_cells(rows: pd.DataFrame, dates_by_lead: Mapping[int, Sequence[date]], models: Iterable[str],
@@ -185,6 +191,7 @@ def score_lead(rows: pd.DataFrame, dates: Sequence[date], *, models: Sequence[st
         s = frames[m].sums(use)
         res = out[m]
         res.runs, res.n, res.dates = len(own), int(s["n"]), list(use)
+        res.days = int(np.count_nonzero(frames[m].daily(own, "n") > 0)) if own else 0
         res.in_sample = bool(m in ranked and common)
         summary = metrics.summarise(s, has_large=has_large)
         res.rmse, res.mae, res.bias, res.large_err_share = (
@@ -227,4 +234,5 @@ def score_lead(rows: pd.DataFrame, dates: Sequence[date], *, models: Sequence[st
                 leader = m
         for m, label in zip(order, competition_ranks(order, ties)):
             out[m].rank = label
-    return LeadResult(cases=cases, common_dates=common, models=out)
+    shared_days = int(np.count_nonzero(frames[ranked[0]].daily(common, "n") > 0)) if ranked and common else 0
+    return LeadResult(cases=cases, common_dates=common, models=out, shared_days=shared_days)
