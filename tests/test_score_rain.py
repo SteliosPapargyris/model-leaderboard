@@ -12,6 +12,7 @@ give the same scores.
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -310,3 +311,26 @@ def test_a_run_left_with_no_cases_keeps_no_old_counts(tmp_path):
     assert set(srain.read_rain_sums(run.date(), run.date(), tmp_path)["run_hour"].astype(int)) == {12}
     srain.write_rain_sums(srain.daily_rain_sums(pd.DataFrame()), run.replace(hour=12), tmp_path)
     assert len(srain.read_rain_sums(run.date(), run.date(), tmp_path)) == 0
+
+
+def test_a_late_newest_forecast_redoes_the_runs_it_judges(data_dir):
+    ids = ["S:00001", "S:00002", "S:00003"]
+    io.write_stations(stations_frame(ids=ids), data_dir)
+    end = datetime(2026, 12, 21, 6, tzinfo=timezone.utc)
+    rows = []
+    for sid, v in zip(ids, [258.0, 5.0, 5.0]):
+        rows += _obs_rows(sid, end, 24.0, [v])
+    io.write_obs(schema.validate_frame(pd.DataFrame(rows), schema.OBS), data_dir)
+    older = datetime(2026, 12, 17, 0, tzinfo=timezone.utc)
+    _rain_file(data_dir, "ifs025", older, 102, {"S:00001": 38.0, "S:00002": 5.0, "S:00003": 5.0})
+    now = datetime(2026, 12, 21, 9, tzinfo=timezone.utc)
+    assert srain.rain_score_runs(now=now, data_dir=data_dir) > 0
+    path = srain.pairs_rain_path(older, data_dir)
+    assert pd.read_parquet(path).set_index("station_id")["qc"]["S:00001"] == srain.RAIN_QC["unsupported"]
+    assert srain.rain_score_runs(now=now, data_dir=data_dir) == 0       # nothing new: nothing redone
+    newest = datetime(2026, 12, 20, 0, tzinfo=timezone.utc)             # its +30 h ends at the window's end
+    _rain_file(data_dir, "ifs025", newest, 30, {"S:00001": 30.0, "S:00002": 5.0, "S:00003": 5.0})
+    later = path.stat().st_mtime + 10
+    os.utime(fc_rain.rain_path("ifs025", newest, data_dir), (later, later))
+    assert srain.rain_score_runs(now=now, data_dir=data_dir) > 0
+    assert pd.read_parquet(path).set_index("station_id")["qc"]["S:00001"] == 0   # 30 mm reaches a tenth

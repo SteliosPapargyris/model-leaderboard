@@ -393,8 +393,9 @@ def write_rain_sums(sums: pd.DataFrame, run: datetime, data_dir: Path | None = N
 def rain_score_runs(runs: Sequence[datetime] | None = None, *, force: bool = False, data_dir: Path | None = None,
                     now: datetime | None = None) -> int:
     """CLI ``rain-score``: match and score the rain of each run (cheap: about 10^5 rows a run). A run is
-    redone when a rain forecast file or an obs day file it uses is newer than its pairs file, when a lead fell
-    due since, when its pairs were made with another config.RAIN_QC_VERSION, or with ``force``. Only windows
+    redone when a rain forecast file or an obs day file it uses is newer than its pairs file (the files of
+    the newest forecasts that judge its big totals included, support_check), when a lead fell due since,
+    when its pairs were made with another config.RAIN_QC_VERSION, or with ``force``. Only windows
     the archive holds are scored (held_windows). ``runs`` None: every run of the last config.RAIN_SCORE_DAYS days. Returns the pairs rows
     written."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -410,8 +411,12 @@ def rain_score_runs(runs: Sequence[datetime] | None = None, *, force: bool = Fal
             continue
         ppath = pairs_rain_path(run, data_dir)
         if ppath.exists() and not force:
+            ends_ = [run + timedelta(hours=lead) for lead in leads]
+            refs = [fc_rain.rain_path(m, r, data_dir) for e in ends_ for r, _ in reference_runs(e)
+                    for m in config.RAIN_MODEL_IDS]
             newest = max([fc_rain.rain_path(m, run, data_dir).stat().st_mtime for m in models] +
-                         [_obs_mtime(run + timedelta(hours=lead), data_dir) for lead in leads])
+                         [_obs_mtime(e, data_dir) for e in ends_] +
+                         [p.stat().st_mtime for p in refs if p.exists()])
             if newest <= ppath.stat().st_mtime and set(_considered_leads(ppath)) >= set(leads) \
                     and set(_stored(ppath, "model")) == set(models) and _stored_qc(ppath) == config.RAIN_QC_VERSION:
                 continue
