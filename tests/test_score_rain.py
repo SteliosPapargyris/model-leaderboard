@@ -334,3 +334,35 @@ def test_a_late_newest_forecast_redoes_the_runs_it_judges(data_dir):
     os.utime(fc_rain.rain_path("ifs025", newest, data_dir), (later, later))
     assert srain.rain_score_runs(now=now, data_dir=data_dir) > 0
     assert pd.read_parquet(path).set_index("station_id")["qc"]["S:00001"] == 0   # 30 mm reaches a tenth
+
+
+def test_a_run_with_every_window_left_out_has_no_cases(data_dir):
+    """The server crashed here on 23 Dec 2026 (pandas: 'station_id' is both an index level and a column
+    label) when a back-filled run reached only windows from before the archive."""
+    end = pd.Timestamp("2026-12-21 06:00Z")
+    truth = pd.DataFrame({"station_id": ["S:00001"], "valid_time": end, "obs": [5.0], "truth": "24h",
+                          "qc": np.int8(0), "nb_max": np.nan})
+    fc = pd.DataFrame({"model": "ifs025", "run_init": pd.Timestamp("2026-12-10 00:00Z"), "lead_h": 222,
+                       "valid_time": pd.Timestamp("2026-12-19 06:00Z"), "station_id": ["S:00001"], "value": [3.0]})
+    p = srain.build_rain_pairs(fc, truth, stations_frame(ids=["S:00001"]))
+    assert len(p) == 0 and list(p.columns) == [f.name for f in srain.PAIRS_RAIN]
+    run = datetime(2026, 12, 10, 0, tzinfo=timezone.utc)
+    srain._write(p, srain.pairs_rain_path(run, data_dir), srain.PAIRS_RAIN)       # an empty file is written
+    assert len(pd.read_parquet(srain.pairs_rain_path(run, data_dir))) == 0
+    assert srain.write_rain_sums(srain.daily_rain_sums(p), run, data_dir) is None
+
+
+def test_a_run_with_every_window_left_out_is_not_redone_every_pass(scored):
+    data_dir, _ = scored
+    thin_end = RUNS[0] + timedelta(hours=6)                              # 1 Dec 06Z: one station
+    io.write_obs(schema.validate_frame(pd.DataFrame(_obs_rows("S:10003", thin_end, 24.0, [12.0])), schema.OBS),
+                 data_dir)
+    early = datetime(2026, 11, 22, 0, tzinfo=timezone.utc)              # +222 h ends at 1 Dec 06Z
+    _rain_file(data_dir, "ifs025", early, 222, {sid: 12.0 for sid in IDS})
+    srain.rain_score_runs(now=NOW, data_dir=data_dir)                   # no crash
+    path = srain.pairs_rain_path(early, data_dir)
+    assert path.exists() and len(pd.read_parquet(path)) == 0
+    assert srain._considered_models(path) == ["ifs025"]
+    before = path.stat().st_mtime_ns
+    srain.rain_score_runs(now=NOW, data_dir=data_dir)
+    assert path.stat().st_mtime_ns == before                           # not made again

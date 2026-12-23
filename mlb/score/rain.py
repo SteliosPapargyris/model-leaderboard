@@ -85,6 +85,7 @@ PERIODS_H = (1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 24.0)
 #: leads that were due when it was made (held or not).
 QC_META = b"mlb_rain_qc"
 LEADS_META = b"mlb_rain_leads"
+MODELS_META = b"mlb_rain_models"
 #: Window ends compared besides those at work, so that a full window is always among them.
 RECENT_WINDOWS = 7
 
@@ -303,8 +304,10 @@ def build_rain_pairs(fc: pd.DataFrame, truth: pd.DataFrame, stations: pd.DataFra
     key = ["run_init", "lead_h", "station_id"]
     held = p.groupby(key)["model"].transform("nunique")
     p = p.loc[held == p["present"]].copy()
-    st = stations.drop_duplicates("station_id").set_index("station_id")[["is_europe", "is_greece"]]
-    p = p.join(st, on="station_id", how="inner")
+    if not len(p):          # every window of the run left out (held_windows): no cases, an empty file
+        return pd.DataFrame({f.name: pd.Series(dtype="object") for f in PAIRS_RAIN})
+    st = stations.drop_duplicates("station_id")[["station_id", "is_europe", "is_greece"]]
+    p = p.merge(st, on="station_id", how="inner")
     p["run_hour"] = p["run_init"].dt.hour.astype("int8")
     p["is_europe"] = p["is_europe"].astype(bool)
     p["is_greece"] = p["is_greece"].astype(bool)
@@ -418,7 +421,7 @@ def rain_score_runs(runs: Sequence[datetime] | None = None, *, force: bool = Fal
                          [_obs_mtime(e, data_dir) for e in ends_] +
                          [p.stat().st_mtime for p in refs if p.exists()])
             if newest <= ppath.stat().st_mtime and set(_considered_leads(ppath)) >= set(leads) \
-                    and set(_stored(ppath, "model")) == set(models) and _stored_qc(ppath) == config.RAIN_QC_VERSION:
+                    and set(_considered_models(ppath)) == set(models) and _stored_qc(ppath) == config.RAIN_QC_VERSION:
                 continue
         work.append((run, leads, models))
     if not work:
@@ -446,7 +449,8 @@ def rain_score_runs(runs: Sequence[datetime] | None = None, *, force: bool = Fal
         pairs = build_rain_pairs(fc, truth, stations)
         ppath = pairs_rain_path(run, data_dir)
         _write(pairs, ppath, PAIRS_RAIN, {QC_META: config.RAIN_QC_VERSION.encode(),
-                                          LEADS_META: ",".join(str(x) for x in leads).encode()})
+                                          LEADS_META: ",".join(str(x) for x in leads).encode(),
+                                          MODELS_META: ",".join(models).encode()})
         write_rain_sums(daily_rain_sums(pairs), run, data_dir)
         written += len(pairs)
         bad = {k: int(((pairs["qc"].astype("int64") & b) > 0).sum()) for k, b in RAIN_QC.items()} if len(pairs) else {}
@@ -516,6 +520,16 @@ def _considered_leads(ppath: Path) -> list[int]:
     if v is None:
         return _stored_leads(ppath)
     return [int(x) for x in v.decode().split(",") if x]
+
+
+def _considered_models(ppath: Path) -> list[str]:
+    """The models whose rain files a pairs file was made from (a run with no cases stores none in its
+    rows); its stored models for files made before this was recorded."""
+    import pyarrow.parquet as pq
+    v = (pq.read_schema(ppath).metadata or {}).get(MODELS_META)
+    if v is None:
+        return _stored(ppath, "model")
+    return [x for x in v.decode().split(",") if x]
 
 
 def _stored_qc(ppath: Path) -> str | None:
