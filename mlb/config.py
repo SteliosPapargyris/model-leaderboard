@@ -714,8 +714,14 @@ RAIN_CONSISTENCY_SHARE = 0.25
 #: 0 to 3.3 mm in every model; on 20 Dec Billund's 24 h total, 1.5 mm, equalled the sum of its eight 3 h
 #: totals (RECORD.md, 23 Dec 2026).
 RAIN_CODE_VALUES_MM: tuple[float, ...] = (999.9,)
+#: A 24 h window is used only when at least this share of the stations of the busiest window compared (the
+#: windows of the runs at work and the 7 newest) have a truth for it: windows from before our SYNOP archive
+#: began hold only late reports. The local archive held 7 stations for the 24 h to 19 Dec 2026 06 UTC and
+#: 2,274 for the next day; on the server such windows made a 12 UTC board count 5 runs at +42 h where the
+#: pairs held 3 (RECORD.md, 23 Dec 2026). The same 50 % as the availability feed slots.
+RAIN_WINDOW_MIN_SHARE = 0.5
 #: Stored with each rain pairs file: a change makes rain-score redo every run of its window.
-RAIN_QC_VERSION = "rain checks, 23 Dec 2026: code values; shorter totals are a floor"
+RAIN_QC_VERSION = "rain checks, 23 Dec 2026: code values; shorter totals are a floor; held windows"
 RAIN_SUPPORT_MM = 100.0
 RAIN_SUPPORT_KM = 150.0
 RAIN_SUPPORT_SHARE = 0.1

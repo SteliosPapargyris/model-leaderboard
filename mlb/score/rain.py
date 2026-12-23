@@ -27,6 +27,10 @@ not used. Three checks, each counted on the board:
 The gross check also fails a total of exactly a code value (config.RAIN_CODE_VALUES_MM: 999.9 mm from
 Billund and Aarhus, 21 and 22 Dec 2026). Only totals that pass gross and inconsistent count as neighbours.
 
+Windows. A window is used only when at least config.RAIN_WINDOW_MIN_SHARE of the stations of the busiest
+window compared have a truth for it (held_windows): windows from before our SYNOP archive began hold only a
+few late reports, and each would count as a full run on the boards.
+
 Matching. Nearest grid cell, no height correction (the forecast files, mlb.fc.rain). Inside one run and lead,
 a station enters only when every model present has a forecast there (event equalisation, as for the other
 boards).
@@ -73,8 +77,12 @@ HALF_STEP_MM = 0.05
 #: Report lengths read: those that tile the 24 h (stored SYNOP periods, local archive 16 to 20 Dec 2026:
 #: 1, 3, 6, 12 and 24 h). 24, 12 and 6 h build the truth; all of them give floors.
 PERIODS_H = (1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 24.0)
-#: Parquet schema metadata key of the rain QC version a pairs file was made with.
+#: Parquet schema metadata keys of a pairs file: the rain QC version it was made with, and the window-end
+#: leads that were due when it was made (held or not).
 QC_META = b"mlb_rain_qc"
+LEADS_META = b"mlb_rain_leads"
+#: Window ends compared besides those at work, so that a full window is always among them.
+RECENT_WINDOWS = 7
 
 PAIRS_RAIN = pa.schema([
     pa.field("model", pa.string(), False), pa.field("run_init", pa.timestamp("s", tz="UTC"), False),
@@ -211,6 +219,23 @@ def due_leads(run: datetime, now: datetime) -> list[int]:
             if run + timedelta(hours=lead + config.SCORE_DELAY_H) <= now]
 
 
+def held_windows(truth: pd.DataFrame, share: float = config.RAIN_WINDOW_MIN_SHARE) -> set[pd.Timestamp]:
+    """Window ends with a truth at no fewer than ``share`` of the stations of the busiest window in ``truth``
+    (config.RAIN_WINDOW_MIN_SHARE)."""
+    if not len(truth):
+        return set()
+    n = truth.groupby("valid_time")["station_id"].nunique()
+    return {pd.Timestamp(t) for t in n.index[n >= share * n.max()]}
+
+
+def recent_ends(now: datetime, k: int = RECENT_WINDOWS) -> list[datetime]:
+    """The ``k`` newest window ends (RAIN_WINDOW_END_HOUR) closed SCORE_DELAY_H before ``now``."""
+    end = now.replace(hour=config.RAIN_WINDOW_END_HOUR, minute=0, second=0, microsecond=0)
+    while end + timedelta(hours=config.SCORE_DELAY_H) > now:
+        end -= timedelta(days=1)
+    return [end - timedelta(days=i) for i in range(k)]
+
+
 def build_rain_pairs(fc: pd.DataFrame, truth: pd.DataFrame, stations: pd.DataFrame) -> pd.DataFrame:
     """PAIRS_RAIN rows: forecasts joined with truth on (station, valid time). A case (run, lead, station)
     is kept only when every model present at its (run, lead) has a forecast there (event equalisation);
@@ -320,8 +345,9 @@ def write_rain_sums(sums: pd.DataFrame, run: datetime, data_dir: Path | None = N
 def rain_score_runs(runs: Sequence[datetime] | None = None, *, force: bool = False, data_dir: Path | None = None,
                     now: datetime | None = None) -> int:
     """CLI ``rain-score``: match and score the rain of each run (cheap: about 10^5 rows a run). A run is
-    redone when a rain forecast file or an obs day file it uses is newer than its pairs file, when its pairs
-    were made with another config.RAIN_QC_VERSION, or with ``force``. ``runs`` None: every run of the last config.RAIN_SCORE_DAYS days. Returns the pairs rows
+    redone when a rain forecast file or an obs day file it uses is newer than its pairs file, when a lead fell
+    due since, when its pairs were made with another config.RAIN_QC_VERSION, or with ``force``. Only windows
+    the archive holds are scored (held_windows). ``runs`` None: every run of the last config.RAIN_SCORE_DAYS days. Returns the pairs rows
     written."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     if runs is None:
@@ -338,16 +364,24 @@ def rain_score_runs(runs: Sequence[datetime] | None = None, *, force: bool = Fal
         if ppath.exists() and not force:
             newest = max([fc_rain.rain_path(m, run, data_dir).stat().st_mtime for m in models] +
                          [_obs_mtime(run + timedelta(hours=lead), data_dir) for lead in leads])
-            if newest <= ppath.stat().st_mtime and set(_stored_leads(ppath)) >= set(leads) \
+            if newest <= ppath.stat().st_mtime and set(_considered_leads(ppath)) >= set(leads) \
                     and set(_stored(ppath, "model")) == set(models) and _stored_qc(ppath) == config.RAIN_QC_VERSION:
                 continue
         work.append((run, leads, models))
     if not work:
         return 0
     stations = io.read_stations(data_dir)
-    ends = sorted({run + timedelta(hours=lead) for run, leads, _ in work for lead in leads})
+    ends = sorted({run + timedelta(hours=lead) for run, leads, _ in work for lead in leads} | set(recent_ends(now)))
     obs = read_precip_obs(min(ends) - timedelta(hours=24), max(ends), data_dir)
     truth = rain_truth(obs, ends, stations)
+    held = held_windows(truth)
+    if len(truth):
+        n = truth.groupby("valid_time")["station_id"].nunique()
+        thin = {f"{pd.Timestamp(t):%d %b}": int(v) for t, v in n.items() if pd.Timestamp(t) not in held}
+        if thin:
+            log.info("rain windows left out, under %.0f%% of the %d stations of the busiest: %s",
+                     100 * config.RAIN_WINDOW_MIN_SHARE, int(n.max()), thin)
+        truth = truth.loc[truth["valid_time"].map(lambda t: pd.Timestamp(t) in held)]
     written = 0
     # Rain files hold every station (about 11,700); only SYNOP stations with a truth are read (about 2,500).
     only = [("station_id", "in", sorted(set(truth["station_id"])))] if len(truth) else None
@@ -357,7 +391,8 @@ def rain_score_runs(runs: Sequence[datetime] | None = None, *, force: bool = Fal
         fc = fc.loc[fc["lead_h"].astype(int).isin(leads)]
         pairs = build_rain_pairs(fc, truth, stations)
         ppath = pairs_rain_path(run, data_dir)
-        _write(pairs, ppath, PAIRS_RAIN, {QC_META: config.RAIN_QC_VERSION.encode()})
+        _write(pairs, ppath, PAIRS_RAIN, {QC_META: config.RAIN_QC_VERSION.encode(),
+                                          LEADS_META: ",".join(str(x) for x in leads).encode()})
         write_rain_sums(daily_rain_sums(pairs), run, data_dir)
         written += len(pairs)
         bad = {k: int(((pairs["qc"].astype("int64") & b) > 0).sum()) for k, b in RAIN_QC.items()} if len(pairs) else {}
@@ -410,6 +445,16 @@ def _stored(ppath: Path, column: str) -> list:
 
 def _stored_leads(ppath: Path) -> list[int]:
     return _stored(ppath, "lead_h")
+
+
+def _considered_leads(ppath: Path) -> list[int]:
+    """The leads that were due when a pairs file was made (held or not); its stored leads for files made
+    before this was recorded."""
+    import pyarrow.parquet as pq
+    v = (pq.read_schema(ppath).metadata or {}).get(LEADS_META)
+    if v is None:
+        return _stored_leads(ppath)
+    return [int(x) for x in v.decode().split(",") if x]
 
 
 def _stored_qc(ppath: Path) -> str | None:

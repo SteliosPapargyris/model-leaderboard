@@ -235,3 +235,35 @@ def test_rain_qc_version_change_redoes_every_run(scored, monkeypatch):
 def test_sums_written_before_a_check_existed_read_as_zero(data_dir):
     s = srain._with_rej(pd.DataFrame({"n": [3], "rej_gross": [1]}))
     assert s[list(srain.REJ_COLS)].iloc[0].tolist() == [1, 0, 0]
+
+
+def test_a_thin_window_is_left_out_and_not_redone_every_pass(scored):
+    data_dir, _ = scored
+    # one more window, before the others, with a single station: like late reports from before the archive
+    thin_end = RUNS[0] + timedelta(hours=6)                              # 1 Dec 06Z: no run reaches it
+    early = RUNS[0] - timedelta(days=2)                                 # a run whose +54 h window is 1 Dec 06Z
+    io.write_obs(schema.validate_frame(pd.DataFrame(_obs_rows("S:10003", thin_end, 24.0, [12.0])), schema.OBS),
+                 data_dir)
+    out = []
+    for lead in config.model_rain_leads("ifs025", 0):
+        for sid in IDS:
+            out.append({"model": "ifs025", "model_version": None, "run_init": early, "lead_h": lead,
+                        "valid_time": early + timedelta(hours=lead), "station_id": sid, "variable": "precip",
+                        "value": 12.0, "accum_h": 24.0, "cell_lat": 40.0, "cell_lon": 20.0, "cell_elev_m": None,
+                        "source_url": "https://example.invalid/r", "retrieved_at": early})
+    fc_rain.write_rain(schema.validate_frame(pd.DataFrame(out), schema.FC), data_dir)
+    t = srain.rain_truth(srain.read_precip_obs(thin_end - timedelta(hours=24), RUNS[-1] + timedelta(days=10), data_dir),
+                         [thin_end, RUNS[0] + timedelta(hours=30)])
+    assert srain.held_windows(t) == {pd.Timestamp(RUNS[0] + timedelta(hours=30))}   # 1 of 12 stations: not held
+    assert srain.rain_score_runs(now=NOW, data_dir=data_dir) > 0
+    p = pd.read_parquet(srain.pairs_rain_path(early, data_dir))
+    assert pd.Timestamp(thin_end) not in set(pd.to_datetime(p["valid_time"], utc=True))
+    assert 54 in srain._considered_leads(srain.pairs_rain_path(early, data_dir))
+    assert srain.rain_score_runs(now=NOW, data_dir=data_dir) == 0       # the thin window does not loop
+
+
+def test_recent_ends_are_closed_windows():
+    now = datetime(2026, 12, 23, 7, 30, tzinfo=timezone.utc)
+    assert srain.recent_ends(now, 2) == [datetime(2026, 12, 22, 6, tzinfo=timezone.utc),
+                                         datetime(2026, 12, 21, 6, tzinfo=timezone.utc)]
+    assert srain.recent_ends(now + timedelta(minutes=30), 1) == [datetime(2026, 12, 23, 6, tzinfo=timezone.utc)]
