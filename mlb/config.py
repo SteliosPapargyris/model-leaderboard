@@ -237,6 +237,8 @@ class ParamSpec:
     claims: tuple[str, ...]
 
 
+#: ``shown`` lists activity for all four since 23 Dec 2026: RMSE is never shown without bias and activity (methodology,
+#: the RMSE caveat), and the page showed it for temperature only. A display change, not a method change.
 PARAMS: Mapping[str, ParamSpec] = MappingProxyType({
     "t2m": ParamSpec(
         id="t2m", label="2 m temperature", value_unit="degC", error_unit="K",
@@ -246,19 +248,19 @@ PARAMS: Mapping[str, ParamSpec] = MappingProxyType({
         large_error=5.0, phase=1, claims=("method-2", "method-5", "method-7", "method-29")),
     "td2m": ParamSpec(
         id="td2m", label="2 m dewpoint", value_unit="degC", error_unit="K",
-        rank_metric=RANK_METRIC, shown=("bias", "mae"),
+        rank_metric=RANK_METRIC, shown=("bias", "mae", "activity"),
         # WMO gives the dewpoint gross check as 20 g/kg of specific humidity [method-5].
         gross_limit=20.0, gross_limit_unit="g/kg",
         lapse_rate_k_per_m=LAPSE_RATES["td2m"] if HEIGHT_CORRECTION else None,
         large_error=None, phase=1, claims=("method-2", "method-5", "method-7")),
     "wspd10": ParamSpec(
         id="wspd10", label="10 m wind speed", value_unit="m/s", error_unit="m/s",
-        rank_metric=RANK_METRIC, shown=("bias", "mae", "large_err_share"),
+        rank_metric=RANK_METRIC, shown=("bias", "mae", "activity", "large_err_share"),
         gross_limit=15.0, gross_limit_unit="m/s", lapse_rate_k_per_m=None,
         large_error=4.0, phase=1, claims=("method-5", "method-7", "method-29")),
     "mslp": ParamSpec(
         id="mslp", label="Mean sea level pressure", value_unit="hPa", error_unit="hPa",
-        rank_metric=RANK_METRIC, shown=("bias", "mae", "large_err_share"),
+        rank_metric=RANK_METRIC, shown=("bias", "mae", "activity", "large_err_share"),
         # "range checks only; a high-station cut-off has no source" (dossier 6.2).
         gross_limit=None, gross_limit_unit=None, lapse_rate_k_per_m=None,
         large_error=5.0, phase=1, claims=("method-7", "method-29")),
@@ -315,17 +317,19 @@ class RegionSpec:
     rule: str
 
 
+# The rule texts are the region menu's hover titles. 23 Dec 2026 (review): plain words, no code paths; the Greek
+# text now says what mlb.obs.stations.is_greek does (WMO 16600 to 16799 or ICAO LG), not a station-metadata country.
 REGIONS: Mapping[str, RegionSpec] = MappingProxyType({
     "global": RegionSpec("global", "Global", None, "Every station that passes the station screening."),
     "europe": RegionSpec(
         "europe", "Europe", "is_europe",
-        "Stations inside 34-72N, 25W-45E (bounds inclusive) that are European by ICAO prefix, WMO "
-        "block or WIGOS issuer, as listed in mlb/obs/stations.py (Turkey and Cyprus in; Georgia, "
-        "Armenia, Azerbaijan, Ceuta and Melilla out)."),
+        "Stations inside 34 to 72° N and 25° W to 45° E, edges included, with a European identifier: "
+        "the first letters of an ICAO airport code, a WMO block or number range, or a WIGOS issuer "
+        "(Turkey and Cyprus in; Georgia, Armenia, Azerbaijan, Ceuta and Melilla out)."),
     "greece": RegionSpec(
         "greece", "Greece", "is_greece",
-        "Stations whose country is Greece (ISO 3166-1 alpha-2 'GR'): METAR sites with an 'LG' ICAO "
-        "id [obs-32], SYNOP sites by the country of their station metadata [obs-21]."),
+        "Stations in Greece: SYNOP stations with a WMO number from 16600 to 16799, the Greek range "
+        "[obs-21], and airports whose ICAO code starts with LG [obs-32]."),
 })
 REGION_IDS: tuple[str, ...] = tuple(REGIONS)
 

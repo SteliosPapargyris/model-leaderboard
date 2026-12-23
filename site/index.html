@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<a class="skip" href="#board">Skip to the table</a>
+<a class="skip" href="#board">Skip to the chart</a>
 <header class="top">
   <div class="wrap">
     <a class="name" href="./">Weather model leaderboard</a>
@@ -26,9 +26,11 @@
 <main class="wrap">
   <h1>Global weather models verified against surface stations</h1>
   <p class="meta" id="intro"></p>
-  <p class="meta"><span id="updated">Loading&#8230;</span> <span id="status"></span></p>
+  <p class="meta"><span id="updated">Loading&#8230;</span></p>
 
-  <div class="controls" role="group" aria-label="What to show">
+  <details id="menus" class="controls" open>
+    <summary>Change what the chart shows</summary>
+    <div class="mlist" role="group" aria-label="What to show">
     <label>Parameter <select id="p"></select></label>
     <label>Region <select id="r"></select></label>
     <label>Model run <select id="run"></select></label>
@@ -39,32 +41,47 @@
     </div>
     <label>Period <select id="w"></select></label>
     <label>Score <select id="m"></select></label>
-  </div>
+    </div>
+  </details>
 
   <p id="board-msg" class="msg" role="alert"></p>
-  <p id="notice" class="notice" hidden></p>
-
   <section id="board" aria-labelledby="board-cap">
     <h2 id="board-cap"></h2>
     <p id="board-sub" class="meta"></p>
-    <div class="scroll" tabindex="0" role="region" aria-label="Leaderboard table, scrolls sideways on small screens">
-      <table class="board" id="table" aria-labelledby="board-cap"><thead id="thead"></thead><tbody id="tbody"></tbody></table>
-    </div>
+    <figure id="bars" class="bars" aria-labelledby="board-cap">
+      <div id="bars-rows" class="brows"></div>
+      <figcaption id="bars-read" class="bread"></figcaption>
+    </figure>
+    <details id="table-view" class="tview">
+      <summary>All scores in a table</summary>
+      <div class="scroll" tabindex="0" role="region" aria-label="Table of all scores, scrolls sideways on small screens">
+        <table class="board" id="table" aria-labelledby="board-cap"><thead id="thead"></thead><tbody id="tbody"></tbody></table>
+      </div>
+    </details>
     <p id="absent" class="note"></p>
     <p id="cases" class="note"></p>
   </section>
+  <p id="status" class="note"></p>
 
   <section id="lead-time" aria-labelledby="lt-title">
     <h2 id="lt-title">Error by lead time</h2>
     <p id="sm-cap" class="meta"></p>
     <div id="panels" class="panels"></div>
+    <p id="sm-note" class="note"></p>
+    <details class="tview">
+      <summary>Numbers by lead time</summary>
+      <div class="scroll" tabindex="0" role="region" aria-label="Scores by lead time, scrolls sideways on small screens">
+        <table class="board" id="lt-table"></table>
+      </div>
+    </details>
   </section>
 
   <section id="scorecard" aria-labelledby="sc-title">
     <h2 id="sc-title">Scorecard</h2>
     <p id="sc-cap" class="meta"></p>
+    <p id="sc-swipe" class="note" hidden>Scroll the table sideways for all four parameters.</p>
     <div class="scroll" tabindex="0" role="region" aria-label="Scorecard, scrolls sideways on small screens">
-      <table id="heat" class="heat"></table>
+      <table id="heat" class="heat" aria-labelledby="sc-title"></table>
     </div>
     <div id="heat-legend" class="legend" aria-hidden="true"></div>
     <p id="heat-note" class="note"></p>
@@ -73,27 +90,33 @@
   <section id="defs" aria-labelledby="defs-title">
     <h2 id="defs-title">Definitions</h2>
     <dl class="defs">
-      <dt>RMSE</dt><dd>Root mean square error of forecast minus observation, in the unit of the parameter. Large misses weigh more. Lower is better.</dd>
+      <dt>RMSE</dt><dd>Root mean square error of forecast minus observation: the typical size of a miss, in the unit of the parameter. Large misses weigh more. Lower is better. Errors of temperature and dewpoint are in °C; a difference of 1 °C is the same as 1 K.</dd>
       <dt>MAE</dt><dd>Mean absolute error: the average size of a miss.</dd>
-      <dt>Bias</dt><dd>Mean of forecast minus observation. +0.5 K is half a degree too warm on average; 0 is best.</dd>
-      <dt>vs IFS 0.25</dt><dd>Difference in RMSE from ECMWF's IFS 0.25, the reference model, in %. Negative is a smaller error. On ranked boards the 95 % interval follows in brackets.</dd>
-      <dt>Activity</dt><dd>How much the forecast varies over the period, divided by how much the observations vary; median over stations. Under 1 is smoother than the weather, which can lower RMSE without forecasting the swings.</dd>
-      <dt>Lead time</dt><dd>Hours after the start of the model run. Day 1 is +24 h. For rain, the 24 hours that end at 06 UTC: "+6 to +30 h" for a 00 UTC run.</dd>
+      <dt>Bias</dt><dd>Mean of forecast minus observation. +0.5 °C is half a degree too warm on average; 0 is best.</dd>
+      <dt>vs IFS 0.25</dt><dd>The difference from ECMWF's IFS 0.25, the reference model. For temperature, dewpoint, wind speed and pressure: the difference in RMSE, in %, whichever score is shown; negative is a smaller error. For 24 h precipitation: ETS at 1 mm minus that of IFS 0.25, not in %; positive is better. Where a board gives one, the 95 % interval follows in brackets.</dd>
+      <dt>Activity</dt><dd>How much the forecast varies over the period, divided by how much the observations vary; median over stations, on each model's own runs in the period. Under 1 is smoother than the weather, which can lower RMSE without forecasting the swings. It needs at least 10 runs at a station, so a 7-day window has none.</dd>
+      <dt>Model run</dt><dd>One forecast, started from the weather at a set hour. The page scores the 00 and 12 UTC runs, one of each a day, and shows one of the two at a time.</dd>
+      <dt>Lead time</dt><dd>Hours after the start of the model run. Day 1 is +24 h. For rain, the 24 hours that end at 06 UTC, named by the day that holds 18 of them: "+54 to +78 h, day 3" for a 00 UTC run.</dd>
       <dt>24 h precipitation</dt><dd>Rain, snow and hail as water, in the 24 hours to 06 UTC, against the totals SYNOP stations report. An event is a total of at least 1, 10 or 50 mm.</dd>
       <dt>ETS</dt><dd>Equitable threat score: how well forecast events match observed ones, beyond what chance would give. 1 is perfect, 0 no better than chance. Higher is better. "vs IFS 0.25" is the difference in ETS at 1 mm; positive is better.</dd>
       <dt>Frequency bias</dt><dd>How often an event is forecast, divided by how often it happens. 1 is best; 1.3 means 30 % too often.</dd>
       <dt>SEDI</dt><dd>Symmetric extremal dependence index, a score for rare events such as 50 mm in a day: 1 is perfect, 0 no better than chance.</dd>
+      <dt>SYNOP and METAR</dt><dd>The standard coded reports of weather stations: SYNOP from national weather services, METAR from airports.</dd>
+      <dt>Station check</dt><dd>One forecast compared with one station report at one time. Station checks removed by quality control are listed below.</dd>
       <dt>Shared sample</dt><dd>The models above the line are scored on exactly the same stations, runs and hours. Below the line, a model is scored on its own days.</dd>
+      <dt>Days</dt><dd>The days scored at this lead time, of the days in the window: above the line, the days with station checks that the models share; below it, the model's own run dates. A dash: the board's count includes run dates with no station report.</dd>
+      <dt>Large errors</dt><dd>The column "Errors &gt;": the share of station checks with an error above 5 °C for temperature, 4 m/s for wind speed or 5 hPa for pressure.</dd>
+      <dt>Starts from</dt><dd>The analysis, the model's picture of the weather at the start, that a run begins from. "Own analysis": the producer makes its own. "Unconfirmed": the sources read so far do not say.</dd>
       <dt>Ranking</dt><dd>From a full 30-day window on, once at least three models, IFS 0.25 among them, have 90 % of their runs. "1=" shares the rank above: the 95 % interval of the paired difference includes zero.</dd>
     </dl>
-    <h3>Cases removed by quality control in this period</h3>
+    <h3 id="qc-title">Removed by quality control in this period, summed over all lead times</h3>
     <table class="qc"><tbody id="qc"></tbody></table>
     <ul id="notes" class="notes"></ul>
     <p class="note">More in the <a href="methodology.html">methodology</a>: truth sources, matching, height correction, quality control, intervals and ties.</p>
   </section>
 </main>
 
-<div id="tip" class="tip" hidden></div>
+<div id="tip" class="tip" aria-hidden="true" hidden></div>
 
 <footer class="foot">
   <div class="wrap">
@@ -101,7 +124,7 @@
     <p>Forecast data: ECMWF, NOAA, Deutscher Wetterdienst, Environment and Climate Change Canada, and CIRA. Observations: Deutscher Wetterdienst, NOAA Aviation Weather Center, Iowa Environmental Mesonet. Full credit lines are on the methodology page.</p>
   </div>
 </footer>
-<noscript><p class="msg wrap">This page needs JavaScript to draw the tables. The <a href="methodology.html">methodology page</a> works without it.</p></noscript>
+<noscript><p class="msg wrap">This page needs JavaScript to draw the chart and tables. The <a href="methodology.html">methodology page</a> works without it.</p></noscript>
 <script src="app.js" defer></script>
 </body>
 </html>

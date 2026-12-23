@@ -25,7 +25,7 @@
 <main class="doc wrap">
   <h1>How the scores are made</h1>
   <p class="meta">Method version 1</p>
-  <p>Every model is scored the same way on the same cases: nearest native grid point, WMO lead times, one shared quality control, one common sample of cases, 30-day windows with bootstrap intervals. RMSE is never shown alone.</p>
+  <p>Every model is scored the same way on the same station checks: nearest native grid point, WMO lead times, one shared quality control, one shared sample, 30-day windows with bootstrap intervals. In the chart and the table, RMSE sits beside bias, and beside activity where stations have at least 10 runs; the scorecard and the panels by lead time show it alone.</p>
   <p>The method is based on WMO-No. 485, Appendix 2.2.33.</p>
 
   <nav aria-label="Contents">
@@ -34,7 +34,7 @@
       <li><a href="#matching">Matching</a></li>
       <li><a href="#height">Height correction</a></li>
       <li><a href="#qc">Quality control</a></li>
-      <li><a href="#homogenisation">Common sample</a></li>
+      <li><a href="#homogenisation">Shared sample</a></li>
       <li><a href="#windows">Leads, runs and windows</a></li>
       <li><a href="#intervals">Intervals</a></li>
       <li><a href="#ties">Ranking and ties</a></li>
@@ -51,7 +51,7 @@
   <h2 id="truth">Truth sources</h2>
   <ol>
     <li><strong>SYNOP reports in BUFR from Deutscher Wetterdienst open data.</strong> The main truth for 2 m temperature, 2 m dewpoint, 10 m wind and mean sea level pressure.</li>
-    <li><strong>METAR reports from the NOAA Aviation Weather Center cache.</strong> Used only at sites with no SYNOP. Outside North America METAR temperature and dewpoint come in whole degrees, which alone adds a spread of about 0.29 K (1/&#8730;12), so these reports carry a flag.</li>
+    <li><strong>METAR reports from the NOAA Aviation Weather Center cache.</strong> Used only at sites with no SYNOP. Outside North America METAR temperature and dewpoint come in whole degrees, which alone adds a spread of about 0.29 °C (1/&#8730;12), so these reports carry a flag.</li>
     <li><strong>The Iowa Environmental Mesonet METAR archive.</strong> Used only to fill in the days before the page went live.</li>
   </ol>
   <p>The station list, with each station's position, height and type (automatic, manned, hybrid or unknown), is the "Station list" file linked at the foot of the leaderboard page.</p>
@@ -59,53 +59,53 @@
   <h2 id="matching">Matching</h2>
   <ul>
     <li><strong>Nearest native grid point</strong> of each model, as WMO prescribes. It works the same way on regular, Gaussian and triangular grids, so no model is interpolated differently from another.</li>
-    <li><strong>One report per case:</strong> the report nearest the valid time, within 30 minutes either side. SYNOP comes before METAR; duplicate reports are merged.</li>
+    <li><strong>One report per station check:</strong> the report nearest the valid time, within 30 minutes either side. SYNOP comes before METAR; duplicate reports are merged.</li>
     <li><strong>Wind speed</strong> is computed from each model's 10 m u and v components.</li>
     <li><strong>Dewpoint for AICON</strong> is computed from its own 2 m temperature and relative humidity (Magnus form, WMO-No. 8 coefficients). A model joins a board only with its own field, or with dewpoint from its own temperature and humidity.</li>
   </ul>
 
   <h2 id="height">Height correction</h2>
-  <p>A model's grid cell has its own height, which is not the station's. Before scoring, temperature and dewpoint forecasts are moved to the station's height with the WMO lapse rates:</p>
+  <p>A model's grid cell has its own height, which is not the station's. Before scoring, temperature and dewpoint forecasts are moved to the station's height with the WMO lapse rates. A difference of 1 °C is the same as 1 K.</p>
   <table>
     <thead><tr><th scope="col">Parameter</th><th scope="col">Correction added to the forecast</th></tr></thead>
     <tbody>
-      <tr><td>2 m temperature</td><td>0.0065 K/m &#215; (cell height &#8722; station height)</td></tr>
-      <tr><td>2 m dewpoint</td><td>0.0012 K/m &#215; (cell height &#8722; station height)</td></tr>
+      <tr><td>2 m temperature</td><td>0.0065 °C/m &#215; (cell height &#8722; station height)</td></tr>
+      <tr><td>2 m dewpoint</td><td>0.0012 °C/m &#215; (cell height &#8722; station height)</td></tr>
       <tr><td>10 m wind, pressure</td><td>none</td></tr>
     </tbody>
   </table>
   <ul>
-    <li><strong>Example:</strong> a station 300 m below its model cell gets the forecast raised by 300 &#215; 0.0065 = 1.95 K for temperature and 300 &#215; 0.0012 = 0.36 K for dewpoint.</li>
+    <li><strong>Example:</strong> a station 300 m below its model cell gets the forecast raised by 300 &#215; 0.0065 = 1.95 °C for temperature and 300 &#215; 0.0012 = 0.36 °C for dewpoint.</li>
     <li><strong>500 m rule:</strong> a station leaves the temperature and dewpoint boards if any model's cell differs from it by 500 m or more.</li>
     <li><strong>Models without their own surface height</strong> (AIGFS, GEML, CIRA GraphCast GFS start) use the AIFS orography, and only where their cell centres match AIFS's. AICON uses ICON's, on the same grid.</li>
     <li><strong>Raw values are always stored;</strong> the correction is applied at scoring time, so it can be changed and every score rebuilt.</li>
   </ul>
 
   <h2 id="qc">Quality control</h2>
-  <p>The same chain for every model. Each board lists how many cases each step rejected in its window.</p>
+  <p>The same chain for every model. Each board lists how many station checks each step removed in its window.</p>
   <ol>
     <li><strong>Range:</strong> limits from world records; station pressure 300 to 1100 hPa; wind speed not below 0.</li>
     <li><strong>Supersaturation:</strong> if dewpoint is above temperature, both are dropped.</li>
     <li><strong>Spike and persistence:</strong> 3-hour jumps, and the same value for 24 hours (calm wind excepted).</li>
-    <li><strong>Gross departure</strong> from the median of all models, never from one competitor: 25 K for temperature, 20 g/kg as specific humidity for dewpoint, 15 m/s for wind.</li>
+    <li><strong>Gross departure</strong> from the median of all models, never from one competitor: 25 °C for temperature, 20 g/kg as specific humidity for dewpoint, 15 m/s for wind.</li>
     <li><strong>Rolling blacklist</strong> of stations rejected for every model.</li>
     <li><strong>Availability:</strong> a station needs 90 % of its reports at 00, 06, 12 and 18 UTC in the 30 days before the run. It is judged only at the times our archive holds its report type (SYNOP from 19 December 2026, METAR from 20 November), so a gap on our side never counts against it, and not at all until those times cover 7 days.</li>
-    <li><strong>Height:</strong> the 500 m rule above, and cases where the station or cell height is unknown on the temperature and dewpoint boards.</li>
+    <li><strong>Height:</strong> the 500 m rule above, and station checks where the station or cell height is unknown on the temperature and dewpoint boards.</li>
   </ol>
 
-  <h2 id="homogenisation">Common sample</h2>
+  <h2 id="homogenisation">Shared sample</h2>
   <ul>
-    <li><strong>A case counts only if every ranked model on the board has it:</strong> the same station, run, valid time and lead. This is what WMO calls the smallest common denominator. Each board prints its number of cases.</li>
+    <li><strong>A station check counts only if every model above the line has it:</strong> the same station, run, valid time and lead time. This is what WMO calls the smallest common denominator. Each board prints its number of station checks.</li>
     <li><strong>Below the line:</strong> a model with under 90 % of the expected runs in the window is listed but not ranked, so one missing feed does not shrink every board.</li>
     <li><strong>New models</strong> join the ranking once they have a full window.</li>
-    <li><strong>When a board is ranked:</strong> once its 30-day window is full and at least three models, IFS 0.25 among them, have 90 % of their runs over all leads. Until then it is a preview. With fewer models the order says little: on 22 Dec 2026 the 2 m dewpoint board (Global, 00 UTC) had only GFS 0.25 that far, and it showed GFS as rank 1.</li>
-    <li><strong>While a board is a preview,</strong> its window not yet full and nothing ranked: at each lead, the common sample holds every model with at least half the run dates of the model with the most. A model with fewer is shown apart, scored on its own runs, and is not compared with the others.</li>
+    <li><strong>When a board is ranked:</strong> once its 30-day window is full and at least three models, IFS 0.25 among them, have 90 % of their runs over all lead times. Until then it says "Not ranked yet". With fewer models the order says little: on 22 Dec 2026 the 2 m dewpoint board (Global, 00 UTC) had only GFS 0.25 that far, and it showed GFS as rank 1.</li>
+    <li><strong>While a board is not ranked yet:</strong> at each lead time, the shared sample holds every model with at least half the run dates of the model with the most. A model with fewer is shown below the line, scored on its own days, and is not compared with the others.</li>
   </ul>
 
   <h2 id="windows">Leads, runs and windows</h2>
   <ul>
     <li><strong>Runs:</strong> 00 and 12 UTC, on separate boards.</li>
-    <li><strong>Leads:</strong> +6 to +240 h every 6 h, 40 leads. Step 0 is never scored. Valid times fall at 00, 06, 12 and 18 UTC.</li>
+    <li><strong>Lead times:</strong> +6 to +240 h every 6 h, 40 lead times. Step 0 is never scored. Valid times fall at 00, 06, 12 and 18 UTC.</li>
     <li><strong>Models drop out where they stop:</strong> ICON and AICON end at +180 h for 00 and 12 UTC runs.</li>
     <li><strong>30 days, ranked.</strong> 7 days is shown for a quick look and never ranked. A single day is never ranked.</li>
     <li><strong>Provisional for 5 days:</strong> late reports can still change a run's score; after 5 days it is final.</li>
@@ -129,13 +129,13 @@
 
   <h2 id="ties">Ranking and ties</h2>
   <ul>
-    <li><strong>Rank by RMSE</strong> over the window at the selected lead. The metric menu changes the score shown, not the rank.</li>
+    <li><strong>Rank by RMSE</strong> over the window at the selected lead time. The Score menu changes the score shown, not the rank.</li>
     <li><strong>Ties:</strong> a model shares the rank above it, shown as "1=", when the 95 % interval of their paired difference includes zero.</li>
     <li><strong>No composite score</strong> across parameters or leads: such totals move a lot with which items are counted.</li>
   </ul>
 
   <h2 id="rmse-caveat">The RMSE caveat</h2>
-  <p><strong>RMSE rewards a blurred forecast,</strong> so it is never shown without bias and activity.</p>
+  <p><strong>RMSE rewards a blurred forecast,</strong> so the chart and the table show it beside bias, and beside activity where stations have at least 10 runs.</p>
   <p>The mean squared error splits into (mean of forecast &#8722; mean of observed)&#178; + sd(f)&#178; + sd(o)&#178; &#8722; 2 r sd(f) sd(o), with r the correlation. It is smallest when sd(f) = r sd(o): a damped forecast. A forecast as variable as the weather, sd(f) = sd(o), has an RMSE &#8730;(2 / (1 + r)) times larger:</p>
   <table>
     <thead><tr><th scope="col" class="num">Correlation r</th><th scope="col" class="num">RMSE realistic / damped</th><th scope="col" class="num">RMSE cut by damping</th></tr></thead>
@@ -148,19 +148,19 @@
   </table>
   <ul>
     <li><strong>MAE does not escape it:</strong> for errors that are normal with zero mean, MAE = &#8730;(2/&#960;) &#215; RMSE, about 0.80 &#215; RMSE, so damping lowers both.</li>
-    <li><strong>Activity ratio:</strong> for each station, the spread over time of the forecast divided by the spread of the observations, at that lead; the board shows the median over stations. Below 1 means a smoother forecast than the weather. A leader at day 5 to 10 whose activity is clearly below the others' deserves a second look.</li>
-    <li><strong>Large-error share:</strong> the share of cases with an error above 5 K (temperature), 4 m/s (wind) or 5 hPa (pressure).</li>
+    <li><strong>Activity ratio:</strong> for each station, the spread over time of the forecast divided by the spread of the observations, at that lead time, on the model's own runs; the board shows the median over stations. Below 1 means a smoother forecast than the weather. A leader at day 5 to 10 whose activity is clearly below the others' deserves a second look. It needs at least 10 runs at a station, so a 7-day window has none.</li>
+    <li><strong>Large-error share:</strong> the share of station checks with an error above 5 °C (temperature), 4 m/s (wind) or 5 hPa (pressure).</li>
   </ul>
 
   <h2 id="rain">24 h rain</h2>
   <p>Rain is scored by events, not by RMSE: a 24 h total of at least 1, 10 or 50 mm. Rain, snow and hail count as water.</p>
   <ul>
     <li><strong>The 24 hours to 06 UTC,</strong> the time most SYNOP stations report their day's total: from 12 UTC on 19 December to 06 UTC on 20 December 2026, 1,524 stations sent a 24 h total at 06 UTC, against 622 at 12 UTC, 439 at 18 UTC and 593 at 00 UTC.</li>
-    <li><strong>Lead time</strong> is the end of the 24 hours: +30 h (from +6 h) to +222 h for 00 UTC runs, +42 h to +234 h for 12 UTC runs. ICON and AICON stop at +174 h for 00 UTC runs and +162 h for 12 UTC runs, the last 24 hours before their +180 h.</li>
+    <li><strong>Lead time</strong> is the end of the 24 hours: +30 h (from +6 h) to +222 h for 00 UTC runs, +42 h to +234 h for 12 UTC runs. The page names each 24 hours by the day that holds 18 of them: +54 to +78 h is day 3, and so is +42 to +66 h of a 12 UTC run. ICON and AICON stop at +174 h for 00 UTC runs and +162 h for 12 UTC runs, the last 24 hours before their +180 h.</li>
     <li><strong>Truth:</strong> each SYNOP station's own totals: its 24 h total, else its two 12 h totals, else its four 6 h totals, never a mix of lengths. METAR reports are not used for rain. A trace counts as 0. A day is used only when at least half as many stations have a total for it as on the best of the last days compared; days from before our archive began, which hold only a few late reports, are left out.</li>
     <li><strong>Forecasts</strong> at the nearest native grid point, with no height correction. IFS, AIFS, GFS, ICON and AICON give totals since the start of the run, so a window is the end total minus the start total. GEM GDPS gives 24 h totals. AIGFS and CIRA GraphCast give 6 h totals, summed by four: the totals since the start in the AIGFS files differ from its own 6 h totals by up to 3.4 mm. GEML has no rain. Packing noise between &#8722;0.5 and 0 mm counts as 0; a window below &#8722;0.5 mm is left out.</li>
     <li><strong>Quality control,</strong> counted under the board: a total outside 0 to 1000 mm, or of exactly 999.9 mm, a code value and not a measurement; a station whose own totals for the same 24 hours disagree by more than 2 mm and 25 %, or whose 24 h total is smaller by that much than the sum of its own shorter totals inside the 24 hours; a total of 100 mm or more that no station within 150 km reaches a tenth of, and no model in its newest forecast for those 24 hours (the 00 UTC run at +30 h, the 12 UTC run at +42 h). Each total is judged once, so every run and lead time is scored on the same totals. A station is used as a neighbour only when its own total passes the first two checks.</li>
-    <li><strong>Common sample:</strong> in each run, a station counts at a lead time only when every model there has a forecast for it.</li>
+    <li><strong>Shared sample:</strong> in each run, a station counts at a lead time only when every model there has a forecast for it.</li>
   </ul>
   <p>From the hits a (forecast and observed), false alarms b (forecast only), misses c (observed only) and correct negatives d, summed over the window:</p>
   <ul>
@@ -175,15 +175,15 @@
   <p>"Starts from" is the analysis a run starts from. Where the sources read so far do not name it, the page says "unconfirmed". Models that start from the same analysis are not independent at short range.</p>
   <div class="table-wrap">
   <table>
-    <thead><tr><th scope="col">Model</th><th scope="col">Kind</th><th scope="col">From</th><th scope="col">Starts from</th><th scope="col" class="num">Output step</th><th scope="col" class="num">Last lead, 00 and 12 UTC</th><th scope="col">Boards</th></tr></thead>
+    <thead><tr><th scope="col">Model</th><th scope="col">Kind</th><th scope="col">From</th><th scope="col">Starts from</th><th scope="col" class="num">Output step</th><th scope="col" class="num">Last lead time, 00 and 12 UTC</th><th scope="col">Boards</th></tr></thead>
     <tbody>
-      <tr><td>IFS 0.25</td><td>NWP</td><td>ECMWF</td><td>own</td><td class="num">6 h used</td><td class="num">360 h</td><td>T, Td, wind, pressure, rain</td></tr>
+      <tr><td>IFS 0.25</td><td>Physics-based</td><td>ECMWF</td><td>own</td><td class="num">6 h used</td><td class="num">360 h</td><td>T, Td, wind, pressure, rain</td></tr>
       <tr><td>AIFS Single</td><td>AI</td><td>ECMWF</td><td>IFS</td><td class="num">6 h</td><td class="num">360 h</td><td>T, Td, wind, pressure, rain</td></tr>
-      <tr><td>GFS 0.25</td><td>NWP</td><td>NOAA NCEP</td><td>own</td><td class="num">6 h used</td><td class="num">384 h</td><td>T, Td, wind, pressure, rain</td></tr>
+      <tr><td>GFS 0.25</td><td>Physics-based</td><td>NOAA NCEP</td><td>own</td><td class="num">6 h used</td><td class="num">384 h</td><td>T, Td, wind, pressure, rain</td></tr>
       <tr><td>AIGFS</td><td>AI</td><td>NOAA NCEP</td><td>GFS, unconfirmed</td><td class="num">6 h</td><td class="num">384 h</td><td>T, wind, pressure, rain</td></tr>
-      <tr><td>ICON</td><td>NWP</td><td>DWD</td><td>own</td><td class="num">6 h used</td><td class="num">180 h</td><td>T, Td, wind, pressure, rain</td></tr>
+      <tr><td>ICON</td><td>Physics-based</td><td>DWD</td><td>own</td><td class="num">6 h used</td><td class="num">180 h</td><td>T, Td, wind, pressure, rain</td></tr>
       <tr><td>AICON</td><td>AI</td><td>DWD</td><td>ICON, unconfirmed</td><td class="num">6 h used</td><td class="num">180 h</td><td>T, Td from humidity, wind, pressure, rain</td></tr>
-      <tr><td>GEM GDPS</td><td>NWP</td><td>ECCC</td><td>own</td><td class="num">6 h used</td><td class="num">240 h</td><td>T, Td, wind, pressure, rain</td></tr>
+      <tr><td>GEM GDPS</td><td>Physics-based</td><td>ECCC</td><td>own</td><td class="num">6 h used</td><td class="num">240 h</td><td>T, Td, wind, pressure, rain</td></tr>
       <tr><td>GEML</td><td>AI</td><td>ECCC</td><td>GDPS, unconfirmed</td><td class="num">6 h</td><td class="num">240 h</td><td>T, wind, pressure</td></tr>
       <tr><td>CIRA GraphCast GFS start</td><td>AI</td><td>CIRA and NOAA-GSL</td><td>GFS</td><td class="num">6 h</td><td class="num">240 h</td><td>T, wind, pressure, rain</td></tr>
     </tbody>
@@ -215,7 +215,7 @@
     <li>IFS 2 m temperature bias and error spread against European SYNOP at +60 and +72 h, against ECMWF Technical Memorandum 938.</li>
     <li>Raw GRIB values at a few stations against a second extraction.</li>
     <li>A daily cross-check of observations between two sources.</li>
-    <li>Plots of a seeded random sample of matched cases, the extremes and the rejected cases, looked at by eye.</li>
+    <li>Plots of a seeded random sample of station checks, the extremes and the rejected ones, looked at by eye.</li>
   </ol>
 
   <h2 id="credits">Data credits</h2>
