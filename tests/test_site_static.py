@@ -155,8 +155,7 @@ def _board(param: str, region: str, run_hour: int, window: config.WindowSpec) ->
             "in_sample": [bool(r["avail"][i] and (ranked or not window.ranked)) for i in range(len(leads))],
         })
     _near(out_models, "close_share", "close_tie")
-    # the yardstick "no change": as good as the models in the first hours, then flat (made-up shape)
-    same = rf * a * (1 + 2.2 * (1 - np.exp(-4 * x)))
+    usual = rf * b * 0.95 * np.ones(len(x))   # the yardstick "without a forecast": flat, near the models' last days
     n_st = _REGION_STATIONS[region]
     cases = [int(n_st * runs_exp * (0.93 - 0.02 * xi)) for xi in x]
     board = {
@@ -170,8 +169,8 @@ def _board(param: str, region: str, run_hour: int, window: config.WindowSpec) ->
         "qc_rejected": {"range": int(rng.integers(0, 20)), "supersaturation": int(rng.integers(0, 40)),
                         "gross": int(rng.integers(0, 60)), "height": int(rng.integers(50, 400))},
         "models": out_models,
-        "no_change": {"close_share": [_r(math.erf(spec.close / (v * math.sqrt(2))), dec["close_share"]) for v in same],
-                      "mae": [_r(0.79 * v, dec["mae"]) for v in same]},
+        "usual": {"close_share": [_r(math.erf(spec.close / (v * math.sqrt(2))), dec["close_share"]) for v in usual],
+                  "mae": [_r(0.79 * v, dec["mae"]) for v in usual]},
         "notes": [SYNTHETIC_NOTE],
     }
     return board

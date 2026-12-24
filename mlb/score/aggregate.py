@@ -20,7 +20,6 @@ from typing import Sequence
 
 import numpy as np
 import pandas as pd
-import pyarrow.parquet as pq
 
 from mlb import config, io, schema
 from mlb.score import metrics, qc
@@ -30,9 +29,9 @@ log = logging.getLogger("mlb.score.aggregate")
 RUN_KEY = ["run_init", "variable", "lead_h"]
 
 #: The DAILY_SUMS layout and rules, kept in each run's stamp: a change makes every run of the export's reach scored
-#: once more from its PAIRS file (stale_runs). 2: the count of close forecasts, n_close, and the rows of the yardstick
-#: config.NO_CHANGE (24 Dec 2026).
-SUMS_VERSION = 2
+#: once more from its PAIRS file (stale_runs). 2: the count of close forecasts, n_close. 3: without the rows of a
+#: yardstick that version 2 also wrote for a few hours (both 24 Dec 2026).
+SUMS_VERSION = 3
 
 
 def homogeneous_mask(pairs: pd.DataFrame) -> np.ndarray:
@@ -46,39 +45,16 @@ def homogeneous_mask(pairs: pd.DataFrame) -> np.ndarray:
     return (ok & (held == present)).to_numpy()
 
 
-def start_reports(run: datetime, data_dir: Path | None = None) -> pd.DataFrame:
-    """Each station's report at the start of ``run``, as (station_id, variable, start): the forecast "no change" of the
-    whole run (config.NO_CHANGE). Taken from the PAIRS file of the run 12 h earlier at +12 h, or of the runs 24, 36 or
-    48 h earlier at that lead time where it is missing; only reports that passed every check."""
-    cols = ["station_id", "variable", "obs"]
-    for h in (12, 24, 36, 48):
-        p = io.pairs_path(run - timedelta(hours=h), data_dir)
-        if not p.exists():
-            continue
-        t = pq.read_table(p, columns=cols, filters=[("lead_h", "=", h), ("qc_flag", "=", schema.QC_OK)])
-        if t.num_rows:   # one row per model, all with the same report
-            return t.to_pandas().drop_duplicates(cols[:2]).rename(columns={"obs": "start"}).reset_index(drop=True)
-    return pd.DataFrame({"station_id": pd.Series(dtype=object), "variable": pd.Series(dtype=object), "start": pd.Series(dtype="float64")})
-
-
-def daily_sums_from_pairs(pairs: pd.DataFrame, start: pd.DataFrame | None = None) -> pd.DataFrame:
+def daily_sums_from_pairs(pairs: pd.DataFrame) -> pd.DataFrame:
     """DAILY_SUMS rows from PAIRS rows: one per (date, run_hour, model, variable, region, lead_h) for
     every model present at that (run, variable, lead); n = 0 rows are kept so a present model's run
-    still counts. e = fc_corr - obs (fc_corr equals fc_raw when HEIGHT_CORRECTION is off).
-    ``start``: start_reports() of the one run in ``pairs``; adds the rows of config.NO_CHANGE, on the same cases
-    as the models, less those of stations without a report at the start."""
+    still counts. e = fc_corr - obs (fc_corr equals fc_raw when HEIGHT_CORRECTION is off)."""
     cols = list(schema.DAILY_SUMS.names)
     if not len(pairs):
         return schema.empty_frame(schema.DAILY_SUMS)
     p = pairs.copy()
     p["run_init"] = schema.as_utc(p["run_init"], "run_init")
     keep = p.loc[homogeneous_mask(p)].copy()
-    present = p[["run_init", "run_hour", "model", "variable", "lead_h"]].drop_duplicates()
-    if start is not None and len(start) and len(keep):
-        same = keep.drop_duplicates(qc.CASE_KEY).merge(start, on=["station_id", "variable"], how="inner")
-        same = same.assign(fc_corr=same["start"], model=config.NO_CHANGE)
-        keep = pd.concat([keep, same[list(keep.columns)]], ignore_index=True)
-        present = pd.concat([present, same[list(present.columns)].drop_duplicates()], ignore_index=True)
     f = schema.round01(keep["fc_corr"].astype("float64")).to_numpy()
     o = schema.round01(keep["obs"].astype("float64")).to_numpy()
     e = metrics.errors(f, o)
@@ -86,6 +62,7 @@ def daily_sums_from_pairs(pairs: pd.DataFrame, start: pd.DataFrame | None = None
     close = keep["variable"].map(lambda v: config.PARAMS[v].close).astype("float64").to_numpy()
     keep = keep.assign(e=e, e2=e * e, ae=np.abs(e), f=f, f2=f * f, o=o, o2=o * o, fo=f * o,
                        lg=(np.abs(e) > large).astype("int64"), cl=(np.abs(e) <= close).astype("int64"))
+    present = p[["run_init", "run_hour", "model", "variable", "lead_h"]].drop_duplicates()
     group = ["run_init", "model", "variable", "lead_h"]
     out = []
     for region in config.REGION_IDS:
@@ -142,13 +119,12 @@ def score_run(run: datetime, *, force: bool = False, data_dir: Path | None = Non
     if not force and run_is_scored(run, data_dir):
         return 0
     version = _pairs_version(ppath)
-    start = start_reports(run, data_dir)
     total = 0
     for var in config.PARAM_IDS:  # one variable at a time keeps memory to a quarter of the run
         part = io.read_frame(ppath, schema.PAIRS, filters=[("variable", "=", var)])
         if not len(part):
             continue
-        sums = daily_sums_from_pairs(part, start)
+        sums = daily_sums_from_pairs(part)
         io.write_daily_sums(sums, data_dir)
         total += len(sums)
     if _pairs_version(ppath) == version:  # pairs unchanged while scoring: record it

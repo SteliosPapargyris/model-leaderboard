@@ -8,8 +8,8 @@ manifest are then removed.
 
 Sources of the numbers:
 - rmse, mae, bias, large_err_share, close_share, skill and ranks: DAILY_SUMS through mlb.score.rank.
-- activity (median over stations of sd(f) / sd(o), 6.9) and qc_rejected: PAIRS, read with DuckDB,
-  because neither can come from daily sums (scaffold note). Activity uses the homogenised cases of
+- activity (median over stations of sd(f) / sd(o), 6.9), usual and qc_rejected: PAIRS, read with DuckDB,
+  because none can come from daily sums (scaffold note). Activity uses the homogenised cases of
   every run in the lead's window.
 """
 
@@ -140,14 +140,33 @@ def lead_chunks(leads: Sequence[int], n: int) -> list[tuple[int, int]]:
     return out
 
 
+#: The homogenised model rows of a piece of the PAIRS files, as CTE ``ok``: cases that pass QC and are held by every
+#: model present at their run, parameter and lead (aggregate.homogeneous_mask in SQL).
+_HOMOGENEOUS = """
+            WITH p AS (
+                SELECT model, run_init, CAST(run_hour AS INTEGER) AS run_hour, CAST(lead_h AS INTEGER) AS lead_h,
+                       station_id, variable, CAST(fc_corr AS DOUBLE) AS f, CAST(obs AS DOUBLE) AS o,
+                       qc_flag, is_europe, is_greece, CAST(run_init AS DATE) AS d
+                FROM read_parquet(?) {piece}),
+            pres AS (SELECT run_init, variable, lead_h, COUNT(DISTINCT model) AS nm FROM p GROUP BY ALL),
+            held AS (SELECT run_init, variable, lead_h, station_id, COUNT(*) AS nc FROM p WHERE qc_flag = 0
+                     GROUP BY ALL),
+            ok AS (SELECT p.* FROM p JOIN pres USING (run_init, variable, lead_h)
+                   JOIN held USING (run_init, variable, lead_h, station_id)
+                   WHERE p.qc_flag = 0 AND held.nc = pres.nm)"""
+
+
 def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
                   min_cases: int = metrics.ACTIVITY_MIN_CASES,
-                  lead_chunks_n: int | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """(activity, qc) frames from PAIRS.
+                  lead_chunks_n: int | None = None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """(activity, qc, usual) frames from PAIRS.
 
     activity: win, run_hour, variable, lead_h, model, region, activity.
     qc: win, run_hour, variable, region, then one count column per schema.QC_FLAGS name (cases, not
     model rows, over all leads of the window).
+    usual: win, run_hour, variable, lead_h, region, date, n, n_close, sum_abs_e: daily sums of the yardstick
+    (config.USUAL_MIN_SHARE), a forecast that always gives the station's average of the window's other days.
+    ``min_cases``: the days a station needs for its activity and for its average (the tests take fewer).
     """
     import duckdb
 
@@ -156,8 +175,9 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
     files = pairs_files(first, last, data_dir)
     act_cols = ["win", "run_hour", "variable", "lead_h", "model", "region", "activity"]
     qc_cols = ["win", "run_hour", "variable", "region", *schema.QC_FLAGS]
+    use_cols = ["win", "run_hour", "variable", "lead_h", "region", "date", "n", "n_close", "sum_abs_e"]
     if not files:
-        return pd.DataFrame(columns=act_cols), pd.DataFrame(columns=qc_cols)
+        return pd.DataFrame(columns=act_cols), pd.DataFrame(columns=qc_cols), pd.DataFrame(columns=use_cols)
     spill = Path(tempfile.gettempdir()) / "mlb_duckdb"
     spill.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect(config={"memory_limit": config.DUCKDB_MEMORY_LIMIT, "threads": int(config.DUCKDB_THREADS),
@@ -171,6 +191,7 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
                        for name, bit in schema.QC_FLAGS.items())
     act_parts: list[pd.DataFrame] = []
     qc_parts: list[pd.DataFrame] = []
+    use_parts: list[pd.DataFrame] = []
     try:
         con.execute("SET TimeZone='UTC'")
         con.register("wins", windows_table(now))
@@ -179,26 +200,14 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
         for run_hour, variable, lo, hi in pieces:
             piece = (f"WHERE run_hour = {int(run_hour)} AND variable = '{variable}' "
                      f"AND lead_h BETWEEN {int(lo)} AND {int(hi)}")
-            con.execute("""
-            CREATE OR REPLACE TEMP TABLE good AS
-            WITH p AS (
-                SELECT model, run_init, CAST(run_hour AS INTEGER) AS run_hour, CAST(lead_h AS INTEGER) AS lead_h,
-                       station_id, variable, CAST(fc_corr AS DOUBLE) AS f, CAST(obs AS DOUBLE) AS o,
-                       qc_flag, is_europe, is_greece, CAST(run_init AS DATE) AS d
-                FROM read_parquet(?) {piece}),
-            pres AS (SELECT run_init, variable, lead_h, COUNT(DISTINCT model) AS nm FROM p GROUP BY ALL),
-            held AS (SELECT run_init, variable, lead_h, station_id, COUNT(*) AS nc FROM p WHERE qc_flag = 0
-                     GROUP BY ALL),
-            ok AS (SELECT p.* FROM p JOIN pres USING (run_init, variable, lead_h)
-                   JOIN held USING (run_init, variable, lead_h, station_id)
-                   WHERE p.qc_flag = 0 AND held.nc = pres.nm),
+            con.execute(("CREATE OR REPLACE TEMP TABLE good AS" + _HOMOGENEOUS + """,
             w AS (SELECT ok.*, wins.win FROM ok JOIN wins
                   ON ok.run_hour = wins.run_hour AND ok.lead_h = wins.lead_h AND ok.d BETWEEN wins.d0 AND wins.d1),
             st AS (SELECT win, run_hour, variable, lead_h, model, station_id, bool_or(is_europe) AS ie,
                           bool_or(is_greece) AS ig, COUNT(*) AS n, stddev_samp(f) AS sf, stddev_samp(o) AS so
                    FROM w GROUP BY ALL)
             SELECT * FROM st WHERE n >= {min_cases} AND so > 1e-9
-            """.format(piece=piece, min_cases=int(min_cases)), [files])
+            """).format(piece=piece, min_cases=int(min_cases)), [files])
             sel = []
             for region in config.REGION_IDS:
                 col = config.REGIONS[region].column
@@ -209,6 +218,28 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
             part = con.execute(" UNION ALL ".join(sel)).df()
             if len(part):  # an empty part would turn the string columns of the concat into object
                 act_parts.append(part)
+            # The yardstick: one row per case, its forecast the mean report of the station's other days at this lead,
+            # to 0.1 like every forecast here; a case is close by the rule of the models. In whole tenths, so the sums
+            # do not depend on the order in which DuckDB's threads add them.
+            con.execute(("CREATE OR REPLACE TEMP TABLE spread AS" + _HOMOGENEOUS + """,
+            c AS (SELECT run_init, d, run_hour, lead_h, variable, station_id, CAST(ROUND(any_value(o) * 10) AS BIGINT) AS o,
+                         bool_or(is_europe) AS ie, bool_or(is_greece) AS ig FROM ok GROUP BY ALL),
+            w AS (SELECT c.*, wins.win, COUNT(*) OVER s AS n, SUM(c.o) OVER s AS so FROM c JOIN wins
+                  ON c.run_hour = wins.run_hour AND c.lead_h = wins.lead_h AND c.d BETWEEN wins.d0 AND wins.d1
+                  WINDOW s AS (PARTITION BY wins.win, c.lead_h, c.station_id))
+            SELECT win, run_hour, variable, lead_h, d, ie, ig, CAST(ABS(ROUND((so - o) / (n - 1)) - o) AS BIGINT) AS ae
+            FROM w WHERE n >= {min_cases} AND n > 1
+            """).format(piece=piece, min_cases=int(min_cases)), [files])
+            sel = []
+            for region in config.REGION_IDS:
+                col = config.REGIONS[region].column
+                where = "" if col is None else f" WHERE {'ie' if col == 'is_europe' else 'ig'}"
+                sel.append(f"SELECT win, run_hour, variable, lead_h, '{region}' AS region, d AS date, COUNT(*) AS n, "
+                           f"SUM(CASE WHEN ae <= {round(10 * config.PARAMS[variable].close)} THEN 1 ELSE 0 END) AS n_close, "
+                           f"SUM(ae) / 10 AS sum_abs_e FROM spread{where} GROUP BY win, run_hour, variable, lead_h, d")
+            part = con.execute(" UNION ALL ".join(sel)).df()
+            if len(part):
+                use_parts.append(part)
             qbase = """
             WITH c AS (
                 SELECT DISTINCT run_init, CAST(run_hour AS INTEGER) AS run_hour, CAST(lead_h AS INTEGER) AS lead_h,
@@ -236,7 +267,9 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
         qcount = qc_all.groupby(["win", "run_hour", "variable", "region"], as_index=False, sort=True)[flags].sum()
     else:
         qcount = qc_all
-    return activity[act_cols], qcount[qc_cols]
+    usual = pd.concat(use_parts, ignore_index=True) if use_parts else pd.DataFrame(columns=use_cols)
+    usual["date"] = pd.to_datetime(usual["date"]).dt.date
+    return activity[act_cols], qcount[qc_cols], usual[use_cols]
 
 
 # --------------------------------------------------------------------------------------------------
@@ -244,30 +277,26 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
 # --------------------------------------------------------------------------------------------------
 
 
-def no_change_scores(rows: pd.DataFrame, dates: Sequence[date], cases: int) -> tuple[float | None, float | None]:
-    """Close share and mean absolute error of the yardstick config.NO_CHANGE on the run dates ``dates`` that the models
-    above the line share; (None, None) where its station checks are under config.NO_CHANGE_MIN_SHARE of theirs
-    (``cases``). ``rows``: its DAILY_SUMS rows of one board and lead."""
+def usual_scores(rows: pd.DataFrame, dates: Sequence[date], cases: int) -> tuple[float | None, float | None]:
+    """Close share and mean absolute error of the yardstick on the run dates ``dates`` that the models above the line
+    share; (None, None) where its station checks are under config.USUAL_MIN_SHARE of theirs (``cases``). ``rows``: the
+    ``usual`` rows of pairs_numbers for one board and lead."""
     r = rows.loc[rows["date"].isin(set(dates))] if len(rows) else rows
     n = int(r["n"].astype("int64").sum()) if len(r) else 0
-    if not n or n < config.NO_CHANGE_MIN_SHARE * cases:
+    if not n or n < config.USUAL_MIN_SHARE * cases:
         return None, None
     return float(r["n_close"].astype("float64").sum()) / n, float(r["sum_abs_e"].astype("float64").sum()) / n
 
 
 def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, window: config.WindowSpec,
                 now: datetime, generated_at: str, activity: pd.DataFrame | None = None,
-                qc_rejected: Mapping[str, int] | None = None) -> schema.Board:
-    """One board object. ``sums``: DAILY_SUMS rows (any extent; filtered here). ``activity``: rows of
-    pairs_numbers()[0] (filtered here)."""
+                qc_rejected: Mapping[str, int] | None = None, usual: pd.DataFrame | None = None) -> schema.Board:
+    """One board object. ``sums``: DAILY_SUMS rows (any extent; filtered here). ``activity`` and ``usual``: rows of
+    pairs_numbers()[0] and [2] (filtered here)."""
     spec = config.PARAMS[param]
     models = board_models(param, run_hour)
     s = sums.loc[(sums["variable"] == param) & (sums["region"] == region) &
                  (sums["run_hour"].astype(int) == run_hour)] if len(sums) else sums
-    # the yardstick's rows apart, so nothing below counts it as a model
-    same = s.loc[s["model"] == config.NO_CHANGE] if len(s) else s
-    s = s.loc[s["model"] != config.NO_CHANGE] if len(s) else s
-    same_by_lead = {int(k): g for k, g in same.groupby("lead_h")} if len(same) else {}
     dates_by_lead = window_dates(run_hour, window.days, now)
     runs_in = runs_in_window(s, dates_by_lead)
     eligible = rank.eligible_models(s, dates_by_lead, models, run_hour)
@@ -290,6 +319,11 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
         a = activity.loc[(activity["win"] == window.id) & (activity["run_hour"].astype(int) == run_hour) &
                          (activity["variable"] == param) & (activity["region"] == region)]
         act = {(m, int(lead)): float(v) for m, lead, v in zip(a["model"], a["lead_h"], a["activity"])}
+    use_by_lead: dict[int, pd.DataFrame] = {}
+    if usual is not None and len(usual):
+        u = usual.loc[(usual["win"] == window.id) & (usual["run_hour"].astype(int) == run_hour) &
+                      (usual["variable"] == param) & (usual["region"] == region)]
+        use_by_lead = {int(k): g for k, g in u.groupby("lead_h")}
     by_lead = {int(k): g for k, g in s.groupby("lead_h")} if len(s) else {}
     dec = schema.JSON_DECIMALS
     per_model: dict[str, dict[str, list]] = {
@@ -308,7 +342,7 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
                               key=(param, region, run_hour, window.id, lead))
         cases.append(res.cases)
         shared.append(res.shared_days)
-        for k, v in zip(yard, no_change_scores(same_by_lead.get(lead, same.iloc[0:0]), res.common_dates, res.cases)):
+        for k, v in zip(yard, usual_scores(use_by_lead.get(lead, pd.DataFrame()), res.common_dates, res.cases)):
             yard[k].append(rnd(v, dec[k]))
         provisional.append(sum(1 for d in dates if aggregate.is_provisional(d, run_hour, lead, now)))
         for m in models:
@@ -353,7 +387,7 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
         # the days the models above the line share at each lead, counted as days with station checks; "runs"
         # gives each model's own count on full boards (23 Dec 2026: the page showed 7/7 for a score from 6 days)
         "shared_days": shared,
-        "no_change": yard,
+        "usual": yard,
     }
     # runs_in_window also with the preview rule off: the page caps day counts by it (fix check, 23 Dec 2026)
     board["runs_in_window"] = runs_in
@@ -548,7 +582,7 @@ def build_site(*, out_dir: Path | None = None, now: datetime | None = None,
     sums = io.read_daily_sums(first, last, data_dir)
     if len(sums):
         sums = sums.assign(date=pd.to_datetime(sums["date"]).dt.date)
-    activity, qcounts = pairs_numbers(now, data_dir)
+    activity, qcounts, usual = pairs_numbers(now, data_dir)
     entries: list[schema.ManifestBoard] = []
     default_cases: list[int] | None = None
     default_key = (config.PARAM_IDS[0], config.REGION_IDS[0], config.RUN_HOURS[0], config.DEFAULT_WINDOW)
@@ -560,7 +594,7 @@ def build_site(*, out_dir: Path | None = None, now: datetime | None = None,
                                     (qcounts["variable"] == param) & (qcounts["region"] == region)]
                     qd = {name: int(q[name].sum()) for name in schema.QC_FLAGS} if len(q) else None
                     board = build_board(sums, param=param, region=region, run_hour=h, window=w, now=now,
-                                        generated_at=generated_at, activity=activity, qc_rejected=qd)
+                                        generated_at=generated_at, activity=activity, qc_rejected=qd, usual=usual)
                     schema.validate_board(board)
                     if (param, region, h, w.id) == default_key:
                         default_cases = list(board["cases"])

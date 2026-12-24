@@ -128,19 +128,43 @@ def test_board_ranks_ties_and_below_the_line(site):
     assert entry["last_run"] == board["last_run"]
 
 
-def test_the_yardstick_is_not_a_model():
-    """The rows of config.NO_CHANGE give a board its yardstick and change nothing else (24 Dec 2026)."""
+def test_usual_by_hand(tmp_path):
+    """The yardstick "without a forecast" (24 Dec 2026): each station's average of the window's other days. One station
+    with 10, 12 and 14 °C on three days, so it would have said 13, 12 and 11: misses of 3, 0 and 3, one within 2 °C. A
+    second station with one report has no other day, and a report that failed a check counts nowhere."""
+    rows = []
+    for k, obs in enumerate((10.0, 12.0, 14.0)):
+        run = NOW.replace(hour=0) - timedelta(days=k + 2)
+        for m in ("ifs025", "gfs025"):
+            for st, o, flag in (("S:10001", obs, 0), ("S:10002", 5.0, 0 if k == 0 else 1)):
+                rows.append(dict(model=m, run_init=run, run_hour=0, lead_h=24, valid_time=run + timedelta(hours=24), station_id=st,
+                                 variable="t2m", fc_raw=9.0, fc_corr=9.0, obs=o, obs_time=run + timedelta(hours=24), dz_m=0.0,
+                                 qc_flag=flag, is_europe=True, is_greece=False))
+    io.write_pairs(pd.DataFrame(rows), tmp_path)
+    _, _, usual = json_export.pairs_numbers(NOW, tmp_path, min_cases=2)
+    u = usual.loc[(usual["win"] == "30d") & (usual["region"] == "europe")].sort_values("date")
+    assert u[["n", "n_close", "sum_abs_e"]].to_numpy().tolist() == [[1, 0, 3.0], [1, 1, 0.0], [1, 0, 3.0]]
+    assert not (usual["region"] == "greece").any()
+    dates = list(u["date"])
+    assert json_export.usual_scores(u, dates, 3) == (pytest.approx(1 / 3), pytest.approx(2.0))
+    assert json_export.usual_scores(u, dates[:1], 1) == (0.0, 3.0)                    # only the days the models share
+    assert json_export.usual_scores(u, dates, 6) == (None, None)                      # half of their checks: too few
+    assert json_export.usual_scores(u, [], 0) == json_export.usual_scores(pd.DataFrame(), dates, 3) == (None, None)
+    assert not len(json_export.pairs_numbers(NOW, tmp_path)[2])                       # 3 days: under the 10 a station needs
+
+
+def test_usual_stands_apart_from_the_models():
+    """The yardstick fills its own key of a board and changes nothing else (24 Dec 2026)."""
     sums = synthetic_sums(NOW)
-    ref = sums.loc[sums["model"] == "ifs025"]
-    yard = ref.assign(model=config.NO_CHANGE, n_close=(0.3 * ref["n"]).astype(int), sum_abs_e=4.0 * ref["n"], date=ref["date"])
+    ref = sums.loc[(sums["model"] == "ifs025") & (sums["region"] == "global") & (sums["run_hour"] == 0)]
+    usual = ref.assign(win="30d", n_close=(0.3 * ref["n"]).astype(int), sum_abs_e=4.0 * ref["n"])
     kw = dict(param="t2m", region="global", run_hour=0, window=config.WINDOWS[0], now=NOW, generated_at="x")
-    a = json_export.build_board(sums, **kw)
-    b = json_export.build_board(pd.concat([sums, yard], ignore_index=True), **kw)
+    a, b = json_export.build_board(sums, **kw), json_export.build_board(sums, usual=usual, **kw)
     schema.validate_board(b)
-    assert set(a["no_change"]["close_share"]) == {None}
+    assert set(a["usual"]["close_share"]) == {None}
     i = b["leads"].index(72)
-    assert (b["no_change"]["close_share"][i], b["no_change"]["mae"][i]) == (0.3, 4.0)
-    assert {k: v for k, v in a.items() if k != "no_change"} == {k: v for k, v in b.items() if k != "no_change"}
+    assert (b["usual"]["close_share"][i], b["usual"]["mae"][i]) == (0.3, 4.0)
+    assert {k: v for k, v in a.items() if k != "usual"} == {k: v for k, v in b.items() if k != "usual"}
 
 
 def test_window_dates_and_provisional(site):

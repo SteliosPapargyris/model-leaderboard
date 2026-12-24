@@ -375,12 +375,13 @@ STATION_PRESSURE_RANGE_HPA: tuple[float, float] = (300.0, 1100.0)
 #: D6: reference model for skill scores and paired-difference intervals.
 REFERENCE_MODEL = "ifs025"
 
-#: The yardstick of the simple view (24 Dec 2026): the forecast "no change", which gives each station's own report at the
-#: start of the run as the forecast for every lead time. Its sums sit in DAILY_SUMS under this id; it is on no list of
-#: models. A board gives it only where it covers at least NO_CHANGE_MIN_SHARE of the shared sample's station checks (a
-#: station without a report at the start of the run has no such forecast).
-NO_CHANGE = "no_change"
-NO_CHANGE_MIN_SHARE = 0.8
+#: The yardstick of the simple view (24 Dec 2026): what one gets without a forecast, by always giving each station's
+#: average of the window's other days at the same hour (json_export.pairs_numbers). It needs as many days at a station as
+#: the activity does (metrics.ACTIVITY_MIN_CASES), and a board gives it only where those stations hold at least this share
+#: of the shared sample's checks (a proposal). "No change since the start of the run" was tried first and dropped the same day: once two days are
+#: less alike than a correlation of 0.5 it misses by more than the average does, so at long range every model looked
+#: better than it is, and it needs reports from before our archive began.
+USUAL_MIN_SHARE = 0.6
 
 
 @dataclass(frozen=True)

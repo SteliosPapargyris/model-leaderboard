@@ -261,7 +261,7 @@ def test_demo_board_common_sample_recomputed_from_pairs(world):
 
 def test_activity_duckdb_matches_pandas(world):
     """Independent route: the DuckDB activity equals metrics.activity_ratio on the same cases."""
-    act, _ = json_export.pairs_numbers(NOW, world, min_cases=3)
+    act, _, _ = json_export.pairs_numbers(NOW, world, min_cases=3)
     pairs = io.read_pairs(io.list_pairs_runs(world), world)
     p = pairs.loc[aggregate.homogeneous_mask(pairs)]
     checked = 0
@@ -276,6 +276,34 @@ def test_activity_duckdb_matches_pandas(world):
         assert got.iloc[0] == pytest.approx(want, rel=1e-9)
         checked += 1
     assert checked == 3
+
+
+def test_usual_duckdb_matches_pandas(world):
+    """Independent route for the yardstick "without a forecast": each station's mean over the other days, in pandas."""
+    _, _, usual = json_export.pairs_numbers(NOW, world, min_cases=3)
+    pairs = io.read_pairs(io.list_pairs_runs(world), world)
+    p = pairs.loc[aggregate.homogeneous_mask(pairs)].drop_duplicates(["run_init", "lead_h", "station_id", "variable"])
+    checked = 0
+    for var, lead, region in (("t2m", 24, "global"), ("wspd10", 120, "europe"), ("mslp", 240, "global")):
+        dates = set(aggregate.lead_window(0, lead, 30, NOW))
+        q = p.loc[(p["lead_h"] == lead) & (p["variable"] == var) & (p["run_hour"] == 0) & p["run_init"].dt.date.isin(dates)]
+        want = {}
+        for _, g in q.groupby("station_id"):
+            obs = g["obs"].astype(float).round(1).tolist()
+            for k, (o, day, eu) in enumerate(zip(obs, g["run_init"].dt.date, g["is_europe"])):
+                if len(obs) < 3 or (region == "europe" and not eu):
+                    continue
+                others = obs[:k] + obs[k + 1:]
+                miss = abs(sum(others) / len(others) - o)
+                n, total = want.get(day, (0, 0.0))
+                want[day] = (n + 1, total + miss)
+        got = usual.loc[(usual["win"] == "30d") & (usual["run_hour"] == 0) & (usual["variable"] == var) &
+                        (usual["lead_h"] == lead) & (usual["region"] == region)].set_index("date")
+        assert want and set(got.index) == set(want)
+        for day, (n, total) in want.items():
+            assert got.loc[day, "n"] == n and got.loc[day, "sum_abs_e"] == pytest.approx(total, abs=0.051 * n)
+            checked += n
+    assert checked > 50
 
 
 def test_export_files_contract_and_sizes(world):
@@ -331,8 +359,12 @@ def test_pairs_numbers_same_in_one_or_four_lead_ranges(world):
     activity to 1e-12 (DuckDB's parallel stddev sums in a different order: differences near 1e-15)."""
     ka = ["win", "run_hour", "variable", "lead_h", "model", "region"]
     kq = ["win", "run_hour", "variable", "region"]
-    a1, q1 = json_export.pairs_numbers(NOW, world, min_cases=2, lead_chunks_n=1)
-    a4, q4 = json_export.pairs_numbers(NOW, world, min_cases=2, lead_chunks_n=4)
+    a1, q1, u1 = json_export.pairs_numbers(NOW, world, min_cases=2, lead_chunks_n=1)
+    a4, q4, u4 = json_export.pairs_numbers(NOW, world, min_cases=2, lead_chunks_n=4)
+    ku = ["win", "run_hour", "variable", "lead_h", "region", "date"]
+    assert len(u1)
+    pd.testing.assert_frame_equal(u1.sort_values(ku).reset_index(drop=True), u4.sort_values(ku).reset_index(drop=True),
+                                  check_exact=True)   # counted in whole tenths (24 Dec 2026)
     assert len(a1) and a1["activity"].notna().any() and len(q1)
     pd.testing.assert_frame_equal(a1.sort_values(ka).reset_index(drop=True),
                                   a4.sort_values(ka).reset_index(drop=True), check_exact=False, rtol=1e-12)

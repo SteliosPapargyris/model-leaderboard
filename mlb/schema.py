@@ -194,8 +194,7 @@ DAILY_SUMS = pa.schema([
     _f("date", pa.date32(), False,
        "Run date: the UTC calendar date of run_init. Windows count run dates (dossier 6.6)."),
     _f("run_hour", pa.int8(), False, "Hour of run_init.", lo=0, hi=23),
-    _f("model", pa.string(), False, "Model id, or config.NO_CHANGE for the yardstick \"no change\".",
-       allowed=(*_MODELS, config.NO_CHANGE)),
+    _f("model", pa.string(), False, "Model id.", allowed=_MODELS),
     _f("variable", pa.string(), False, "Board parameter id.", allowed=_PARAMS),
     _f("region", pa.string(), False, "Region id from config.REGIONS.", allowed=_REGIONS),
     _f("lead_h", pa.int16(), False, "Lead time, hours.", lo=0, hi=400),
@@ -550,7 +549,7 @@ class Board(TypedDict):
     demo: NotRequired[bool]       # True while the window holds fewer runs than window_days: never ranked
     runs_in_window: NotRequired[int]  # distinct run dates with any scored case in the window, any lead
     lead_runs: NotRequired[list[list[str]]]  # per lead: [oldest, newest] run date of that lead's window
-    no_change: NotRequired[dict[str, list[float | None]]]  # the yardstick config.NO_CHANGE: close_share and mae per lead
+    usual: NotRequired[dict[str, list[float | None]]]  # close_share and mae without a forecast (config.USUAL_MIN_SHARE)
     shared_days: NotRequired[list[int]]  # per lead: days with station checks the models above the line share
 
 
@@ -615,7 +614,7 @@ MANIFEST_EXAMPLE: Manifest = {
 
 _MANIFEST_KEYS = tuple(Manifest.__annotations__)
 _PARAM_OPTIONAL = ("kind", "leads", "thresholds_mm", "close")   # NotRequired is lost under postponed annotations
-_BOARD_OPTIONAL = ("notes", "demo", "runs_in_window", "lead_runs", "shared_days", "no_change")
+_BOARD_OPTIONAL = ("notes", "demo", "runs_in_window", "lead_runs", "shared_days", "usual")
 _BOARD_KEYS = tuple(k for k in Board.__annotations__ if k not in _BOARD_OPTIONAL)
 _BOARD_MODEL_OPTIONAL = ("days", "close_share", "close_tie")
 _BOARD_MODEL_KEYS = tuple(k for k in BoardModel.__annotations__ if k not in _BOARD_MODEL_OPTIONAL)
@@ -647,9 +646,9 @@ def validate_board(board: Mapping[str, Any], *, leads: Iterable[int] | None = tu
             raise SchemaError("board.lead_runs: one [oldest, newest] run date per lead")
     if "shared_days" in board and len(board["shared_days"]) != n:
         raise SchemaError(f"board.shared_days: {len(board['shared_days'])} entries for {n} leads")
-    for key, vals in board.get("no_change", {}).items():
+    for key, vals in board.get("usual", {}).items():
         if key not in ("close_share", "mae") or len(vals) != n:
-            raise SchemaError(f"board.no_change.{key}: unknown, or {len(vals)} entries for {n} leads")
+            raise SchemaError(f"board.usual.{key}: unknown, or {len(vals)} entries for {n} leads")
     if board["param"] not in config.PARAMS or board["region"] not in config.REGIONS:
         raise SchemaError("board: unknown param or region")
     for m in board["models"]:
