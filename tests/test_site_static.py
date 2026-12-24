@@ -13,6 +13,7 @@ import gzip
 import hashlib
 import json
 import math
+import re
 import shutil
 import socket
 import subprocess
@@ -880,11 +881,16 @@ def test_page_budgets_and_rules() -> None:
     for f in ("app.js", "simple.js"):
         for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
             assert banned not in (SITE / f).read_text(), (f, banned)
+    css = re.sub(r"/\*.*?\*/", "", (SITE / "style.css").read_text(), flags=re.S)
+    ruled = set(re.findall(r"\.([A-Za-z][\w-]*)", css))
     for f in ("index.html", "methodology.html"):
         html = (SITE / f).read_text()
         assert "<script src=\"http" not in html and "cdn" not in html.lower(), f
         assert '<meta name="viewport"' in html, f
         assert 'lang="en"' in html, f
+        # a class without a rule: a table wrapper like that made the page wider than a phone (24 Dec 2026)
+        used = {c for names in re.findall(r'class="([^"]+)"', html) for c in names.split()}
+        assert not used - ruled, (f, used - ruled)
     assert "data/manifest.json" in js
 
 

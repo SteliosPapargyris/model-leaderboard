@@ -285,6 +285,7 @@ td.own { font-style: italic; color: var(--ink-2); }
 .doc { max-width: 50em; }
 .doc h2 { margin: 30px 0 6px; }
 .doc table { font-size: .93rem; margin: 8px 0; }
+.doc td.num { white-space: nowrap; }
 .doc th, .doc td { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line-2); text-align: left; vertical-align: top; }
 .doc thead th { border-bottom: 1px solid var(--line); }
 .doc blockquote { margin: 8px 0; padding: 2px 12px; border-left: 3px solid var(--line); color: var(--ink-2); }
