@@ -10,7 +10,7 @@
   color-scheme: light;
   --bg: #fff; --bg-2: #f4f5f6; --ink: #1a1a1a; --ink-2: #4f555c; --ink-3: #6b7178; --line: #d3d6da; --line-2: #e7e9eb;
   --link: #1a56a8; --nwp: #257de0; --ai: #e66424; --ctx: #c8ccd1; --grid: #eceef0; --focus: #b35c00;
-  --better: #1757ac; --worse: #b02a2b; --mark: #c99a2e;
+  --better: #1757ac; --worse: #b02a2b; --mark: #c99a2e; --track: #e9ebee;
   --b1: #86b8f2; --b2: #5b9eeb; --b3: #2370cd; --b4: #1757ac; --n: #eceef1;
   --r1: #f4a19b; --r2: #ec7a72; --r3: #df4f4b; --r4: #b02a2b; --dark-ink: #0e1620;
   font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -20,7 +20,7 @@
     color-scheme: dark;
     --bg: #171b21; --bg-2: #1f242c; --ink: #eef1f4; --ink-2: #a3acb8; --ink-3: #828c99; --line: #363c45; --line-2: #2a3038;
     --link: #84b9f3; --nwp: #338ced; --ai: #e76624; --ctx: #474e58; --grid: #262b33; --focus: #ffb35c;
-    --better: #84b9f3; --worse: #f49a94; --mark: #a88330; --n: #2a3038;
+    --better: #84b9f3; --worse: #f49a94; --mark: #a88330; --n: #2a3038; --track: #2a3038;
     --b1: #1757ac; --b2: #2370cd; --b3: #6aabf1; --b4: #b6d5f8; --r1: #b02a2b; --r2: #df4f4b; --r3: #f49a94; --r4: #fbd0cd;
   }
 }
@@ -53,6 +53,12 @@ section { margin-top: 32px; }
 .foot { margin-top: 44px; border-top: 1px solid var(--line); padding: 14px 0 26px; font-size: .9rem; color: var(--ink-2); }
 .foot p { margin: 0 0 6px; max-width: 72em; }
 
+/* the view switch: two plain links, the current one bold; app.js names the view on the body (24 Dec 2026) */
+.views { margin: 12px 0 0; }
+.views a { display: inline-block; padding: 3px 2px; }
+.views a[aria-current] { color: var(--ink); font-weight: 650; text-decoration: none; }
+body:not([data-view="simple"]) .sview, body:not([data-view="detailed"]) .dview { display: none; }
+
 /* menus */
 .controls { margin: 16px 0 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 /* the line that folds the menus shows on phones only (app.js opens them on wider screens) */
@@ -64,6 +70,55 @@ select { padding: 0 4px; }
 .lead { display: flex; align-items: flex-end; gap: 4px; }
 .step { width: 30px; cursor: pointer; }
 .step[aria-disabled="true"] { opacity: .4; cursor: default; }
+
+/* the simple view (simple.js): one row per model, a bar on a track of 100 and the line without a forecast through them */
+.sview { font-size: 15px; }
+.answer { font-size: 1.07em; margin: 4px 0 0; max-width: 44em; }
+.answer strong { font-weight: 650; }
+.slist { margin: 18px 0 0; }
+.srow { position: relative; display: grid; grid-template-columns: 236px minmax(0, 1fr) 280px; column-gap: 24px; align-items: center; min-height: 48px; }
+.srow.two { grid-template-columns: 236px minmax(0, 1fr) minmax(0, 1fr); padding-right: 22px; }
+.shead { align-items: end; min-height: 0; padding-bottom: 8px; color: var(--ink-2); font-size: .93em; }
+.shead b { display: block; color: var(--ink); font-weight: 600; }
+.shead small { font-size: 1em; }
+.sname { line-height: 1.3; }
+.sname b { display: block; font-weight: 600; }
+.sname small { display: block; color: var(--ink-2); font-size: .87em; }
+.sbar { display: flex; align-items: center; gap: 10px; align-self: stretch; }
+.strack { position: relative; flex: 1; align-self: stretch; }
+.strack::before { content: ""; position: absolute; left: 0; right: 0; top: calc(50% - 8px); height: 16px; background: var(--track); border-radius: 0 4px 4px 0; }
+.snone .strack::before { display: none; }
+.sfill { position: absolute; left: 0; top: calc(50% - 8px); height: 16px; background: var(--nwp); border-radius: 0 4px 4px 0; }
+.sfill.ai { background: var(--ai); }
+.sline { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: repeating-linear-gradient(to bottom, var(--ink) 0 5px, transparent 5px 8px); }
+.sn { width: 2em; font-weight: 650; font-variant-numeric: tabular-nums; }
+.ssays { position: absolute; top: 0; padding: 0 6px; white-space: nowrap; line-height: 1.2; font-size: .8em; color: var(--ink-2); }
+.smiss { padding-left: 14px; font-size: .93em; line-height: 1.35; }
+.smiss small { display: block; font-size: .94em; color: var(--ink-2); }
+.snone .sname b, .snone .sn { font-weight: 500; }
+#s-not { margin-top: 10px; }
+/* rows with no clear difference: a bracket on the right of their numbers, from the middle of the first to that of the
+   last. Three test readers did not know what it was, so the words stand on top of it (24 Dec 2026). */
+.skey { display: block; min-height: 0; padding-right: 288px; text-align: right; color: var(--ink-2); font-size: .87em; }
+.two.skey { padding-right: 0; }
+.skey i { display: inline-block; width: 7px; height: 10px; margin-left: 6px; border: solid var(--ink-3); border-width: 1.5px 1.5px 1.5px 0; }
+.ta::after, .tm::after, .tz::after { content: ""; position: absolute; right: 288px; width: 7px; top: 0; bottom: 0; border-right: 1.5px solid var(--ink-3); }
+.two.ta::after, .two.tm::after, .two.tz::after { right: 0; }
+.ta::after { top: 50%; border-top: 1.5px solid var(--ink-3); }
+.tz::after { bottom: 50%; border-bottom: 1.5px solid var(--ink-3); }
+.show { list-style: none; margin: 4px 0 0; padding: 0; max-width: 50em; }
+.show li { margin: 0 0 5px; color: var(--ink-2); }
+.show b { color: var(--ink); font-weight: 600; }
+.panels.small { grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); }
+.panel .series.off { stroke: var(--ctx); }
+.small .event { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+.more { margin: 30px 0 0; }
+.kinds { border-collapse: collapse; margin: 10px 0 0; min-width: min(100%, 34em); }
+.kinds th, .kinds td { text-align: left; font-weight: 400; vertical-align: baseline; padding: 7px 24px 7px 0; border-bottom: 1px solid var(--line); }
+.kinds th { width: 11em; }
+.kinds th b { font-weight: 600; }
+.kinds .none { color: var(--ink-2); }
+.nw { display: inline-block; }
 
 /* board table */
 .scroll { overflow-x: auto; container-type: inline-size; }
@@ -92,9 +147,9 @@ tr.few th, tr.few td { color: var(--ink-2); }
 
 /* bar chart: one row per model at the chosen lead time; the chosen score, then one or two columns beside it */
 .bars { margin: 8px 0 0; }
-.brows { --namew: 190px; --mr: 50px; --gap: 22px; }
+.brows { --namew: 212px; --mr: 50px; --gap: 22px; }
 /* room for the rank in front of the name, so "GEM GDPS" does not break (fix check, 23 Dec 2026) */
-.brows.ranked { --namew: calc(190px + 2.1em); }
+.brows.ranked { --namew: calc(212px + 2.1em); }
 .brows.c2 { --cols: var(--namew) minmax(0, 3fr) minmax(0, 1.6fr); }
 .brows.c3 { --cols: var(--namew) minmax(0, 3fr) minmax(0, 1.5fr) minmax(0, 1.5fr); }
 .bgroup { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 18px; padding: 2px 0 8px; color: var(--ink-2); font-size: .93rem; }
@@ -113,7 +168,7 @@ tr.few th, tr.few td { color: var(--ink-2); }
 .bname { padding: 3px 4px 3px 2px; font-weight: 600; line-height: 1.2; }
 .bname:has(.brank) { padding-left: 2.1em; text-indent: -2.1em; }
 .brank { display: inline-block; min-width: 2.1em; color: var(--ink-2); font-variant-numeric: tabular-nums; text-indent: 0; }
-.bkind { margin-left: .45em; color: var(--ink-3); font-weight: 400; font-size: .8rem; white-space: nowrap; }
+.bkind { display: block; color: var(--ink-2); font-weight: 400; font-size: .8rem; text-indent: 0; }
 .bruns { display: block; color: var(--ink-2); font-weight: 400; font-size: .9em; }
 .btrack { position: relative; align-self: stretch; }
 .btrack.k0 { margin-right: var(--mr); }
@@ -250,18 +305,47 @@ td.own { font-style: italic; color: var(--ink-2); }
   .brows.c3 { --cols: minmax(0, 2.2fr) minmax(0, 1.5fr) minmax(0, 1.5fr); }
   .bname { grid-column: 1 / -1; padding: 6px 2px 0; font-size: .93rem; }
   .btrack { height: 26px; }
+  .bkind { display: inline; margin-left: .45em; }
   .bruns { display: inline; margin-left: 6px; }
   .bruns::before { content: "· "; }
   .bhead > span:first-child, .baxis > span:first-child { display: none; }
   .bval { font-size: .86rem; }
+}
+@media (max-width: 860px) {
+  /* the simple list on a phone: the name over its bar, the average miss under it, the bracket at the edge */
+  .srow, .srow.two { grid-template-columns: minmax(0, 1fr); padding: 7px 14px 0 0; min-height: 0; }
+  .srow.two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 14px; }
+  .srow > .sname { grid-column: 1 / -1; }
+  /* two heads stand over nothing here; they stay for screen readers */
+  .shead > :first-child, .shead > .smiss { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .skey, .two.skey { display: block; padding: 0; }
+  .sname b, .sname small { display: inline; }
+  .sbar { height: 24px; margin-top: 3px; }
+  /* room for the words on the dashed line, in em, so that it grows with the text */
+  .s1 .sbar { height: calc(24px + 1em); }
+  .s1 .strack, .s1 .sn { margin-top: 1em; }
+  .s1 .sline { top: -1em; }
+  .ssays { top: -1.3em; }
+  .smiss { padding: 0 0 3px; font-size: .87em; color: var(--ink-2); }
+  .smiss small { display: inline; font-size: 1em; }
+  .smiss small::before { content: ", "; }
+  .ta::after, .tm::after, .tz::after { right: 0; }
+  .ta::after { top: 42px; }
+  .s1.ta::after { top: calc(42px + 1em); }
+  .tz::after { bottom: 36px; }
+  .two.tz::after { bottom: 13px; }
+  .sview .mlist { gap: 8px; }
+  .sview .mlist label { flex: 1 1 auto; min-width: 0; }
+  .sview select { width: 100%; height: 38px; font-size: 16px; }
+  .panels.small { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kinds th, .kinds td { padding-right: 12px; }
+  .kinds th { width: 7.5em; }
 }
 @media (max-width: 500px) {
   .controls > summary { display: list-item; }
   .controls[open] > summary { padding-bottom: 0; }
 }
 @media (max-width: 440px) {
-  /* the side columns keep their names and scale words; their longer explanations are in Definitions */
-  .bh:not(.k0) > span { display: none; }
   .board th, .board td { padding: 6px 4px; }
   .top nav a[aria-current], .top nav a[href$="#credits"] { display: none; }
   section { margin-top: 24px; }
@@ -287,6 +371,17 @@ td.own { font-style: italic; color: var(--ink-2); }
   .bbar.ai, .sw.ai { background: Highlight; }
   .bbar.cut::after, .bval, .bnone { background: Canvas; color: CanvasText; }
   .tip { border: 1px solid CanvasText; }
+  /* the simple list: an outlined track, and an edge on the dashed line, so it shows on a bar of its own colour */
+  .strack { forced-color-adjust: none; color: CanvasText; }
+  .strack::before { background: Canvas; outline: 1px solid GrayText; }
+  .sfill { background: CanvasText; }
+  .sfill.ai { background: Highlight; }
+  .sline { background: none; border-left: 2px dashed CanvasText; outline: 1px solid Canvas; }
+  .ssays { color: CanvasText; }
+  .panel .series.ai { stroke: Highlight; }
+  .panel .series.off { stroke: GrayText; }
+  .sview .dot { fill: CanvasText; }
+  .sview .dot.ai { fill: Highlight; }
 }
 @media print {
   .controls, .top nav, .skip { display: none; }
@@ -294,7 +389,10 @@ td.own { font-style: italic; color: var(--ink-2); }
   #scorecard:has(#heat:empty) { display: none; }
   /* bars, swatches and scorecard cells are backgrounds, which browsers leave out of a print by default (fix check,
      23 Dec 2026); the end words of an axis go on two lines, as the paper is narrower than the screen */
-  #bars, #heat, .legend, .bkey { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  #bars, #heat, .legend, .bkey, .sview { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .views, .more, .go { display: none; }
+  .srow, .panel, #s-kinds { break-inside: avoid; }
+  .panels.small { grid-template-columns: repeat(auto-fill, minmax(214px, 1fr)); }
   .baxis { min-height: 58px; }
   .baxis .bticks { height: 54px; }
   .baxis .bticks em.hi { top: 36px; }

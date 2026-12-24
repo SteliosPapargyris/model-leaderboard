@@ -192,7 +192,50 @@
     return out;
   }
 
+  /** The view an address opens. Its own ``view`` first. An address from before the switch (24 Dec 2026) names a run, a
+   *  window or a score and no view: the detailed view it was made on. Else the view last chosen in this tab, else first. */
+  function viewOf(h, kept, first) {
+    const ok = (v) => v === 'simple' || v === 'detailed';
+    return ok(h.view) ? h.view : 'run' in h || 'w' in h || 'm' in h ? 'detailed' : ok(kept) ? kept : first;
+  }
+
   function pad2(n) { return String(n).padStart(2, '0'); }
+
+  const isRain = (p) => !!p && p.kind === 'rain';
+
+  /** The lead times of a state's parameter: rain has one per day, the end of each 24 h total, per run hour. */
+  function leadsOf(M, s) {
+    const p = M.params.find((x) => x.id === s.p);
+    return isRain(p) ? p.leads[pad2(s.run)] : M.leads;
+  }
+
+  /** The state with a window, run, lead time and score that go together. The simple view has whole days of the default
+   *  window, rain from the default run only, and of the rain scores those of 1 and 10 mm. A rain lead time keeps its day:
+   *  the nearest hour moved the 12 UTC run a day closer at every change of view (review, 24 Dec 2026). */
+  function fixed(M, s) {
+    const o = { ...s };
+    const simple = o.view === 'simple';
+    const p = M.params.find((x) => x.id === o.p);
+    const rain = isRain(p);
+    if (simple) o.w = M.default.window;
+    if (simple && rain) o.run = M.default.run_hour;
+    const L = leadsOf(M, o).filter((h) => !simple || rain || h % 24 === 0);
+    if (!L.includes(o.lead)) o.lead = rain ? rainLeadOf(L, rainDay(o.lead)) : nearestLead(L, o.lead);
+    if (simple && rain) o.m = thrOf(o.m) === '10' ? 'ets10' : 'ets1';
+    const all = rain ? RAIN_METRICS : METRICS;
+    if (!all.some((m) => m.id === o.m)) o.m = p.rank_metric || all[0].id;
+    return o;
+  }
+
+  /** The detailed view of a simple state: as the reader left it (was) while the simple view still shows that choice,
+   *  else this choice with the window, score and rain run it had. */
+  function detailedOf(M, s, was) {
+    if (!was) return fixed(M, { ...s, view: 'detailed' });
+    const rain = isRain(M.params.find((x) => x.id === s.p));
+    const from = fixed(M, { ...was, view: 'simple' });
+    if (['p', 'r', 'run', 'lead'].every((k) => from[k] === s[k]) && (!rain || from.m === s.m)) return was;
+    return fixed(M, { ...s, view: 'detailed', w: was.w, run: rain ? was.run : s.run, m: !rain || thrOf(was.m) === thrOf(s.m) ? was.m : s.m });
+  }
 
   function parseUtc(iso) { return new Date(iso); }
 
@@ -310,11 +353,11 @@
     const say = {
       rmse: [u, 'typical size of a miss; shorter is better'],
       mae: [u, 'average size of a miss; shorter is better'],
-      bias: [u, 'average miss with its sign; 0 is best'],
-      activity: ['', '1 is as lively as the weather; under 1 is smoother'],
+      bias: [u, 'the side it leans to; 0 is no lean'],
+      activity: ['', 'its ups and downs; 1 is as measured'],
       ets: ['', '1 is perfect, 0 no better than chance; longer is better'],
       sedi: ['', 'for rare totals; 1 is perfect, 0 no better than chance; longer is better'],
-      fbi: ['', 'how often forecast over how often seen; 1 is best'],
+      fbi: ['', 'how often it is forecast against how often it comes; 1 is best'],
     }[id.replace(/\d+$/, '')];
     return [colName(id) + say[0], say[1]];
   }
@@ -398,7 +441,7 @@
   const API = { barAxis, barPos, barCols, colHead, colName, fmtVal, du, thrOf, scoreAt, ownOrder, fmtSpan, niceStep, niceTicks,
     decOf, axisTicks, sharedDays, rainDay, rainLeadOf, menuLabel, cutOf,
     ySpan, fmtNum, fmtPct, fmtInterval, leadIndex, stepLead, leadLabel, dayLabel, orderRows, heatClass, ago, inSample,
-    andList, parseHash, fmtRunDate, fmtUpdated, noticeParts, rainLeadLabel, nearestLead, rainKey };
+    andList, parseHash, viewOf, fixed, detailedOf, fmtRunDate, fmtUpdated, noticeParts, rainLeadLabel, nearestLead, rainKey };
   if (typeof module === 'object' && module.exports) { module.exports = API; return; }
 
   /* ---------------------------------------------------------------- DOM helpers */
@@ -428,8 +471,13 @@
   /* ---------------------------------------------------------------- state */
 
   let M = null; // manifest
-  const S = { p: null, r: null, run: null, lead: null, w: null, m: 'rmse' };
+  // simple.js draws the simple view; without it the page has the detailed view only.
+  const Simple = window.SimpleView || null;
+  // The view a reader gets first (24 Dec 2026); 'detailed' here puts all the scores first again.
+  const FIRST_VIEW = 'simple';
+  const S = { view: FIRST_VIEW, p: null, r: null, run: null, lead: null, w: null, m: 'rmse' };
   const KEYS = ['p', 'r', 'run', 'lead', 'w', 'm'];
+  let left = null; // the detailed view as the reader left it, for the simple view's link back
   const SECTIONS = ['board', 'lead-time', 'scorecard'];
   const boards = new Map();
   let token = 0;
@@ -441,39 +489,50 @@
   const model = (id) => byId(M.models, id) || { id, name: id, ic_tag: '', ic_verified: true, kind: '', producer: '' };
   const param = (id) => byId(M.params, id || S.p);
   const windowSpec = () => byId(M.windows, S.w);
-  const isRain = (p) => !!p && p.kind === 'rain';
   const metrics = () => (isRain(param()) ? RAIN_METRICS : METRICS);
   const metricSpec = () => byId(metrics(), S.m);
-  // Lead times of the chosen parameter: rain has one per day, the end of each 24 h total, per run hour.
-  const leadsNow = () => (isRain(param()) ? param().leads[pad2(S.run)] : M.leads);
+  const leadsNow = () => leadsOf(M, S);
   const lab = (h) => (isRain(param()) ? rainLeadLabel(h) : leadLabel(h));
   const kindClass = (id) => (model(id).kind === 'AI' ? 'ai' : 'nwp');
   const shortParam = (p) => SHORT[p.id] || p.label;
   const regionLabel = () => byId(M.regions, S.r).label;
   const refName = (b) => model(b.reference_model).name;
 
+  /** The view last chosen in this tab, or none where the browser blocks storage; v stores a choice. */
+  function tabView(v) {
+    try {
+      if (v) sessionStorage.setItem('mlb-view', v);
+      return sessionStorage.getItem('mlb-view');
+    } catch (err) { return null; }
+  }
+
   function readState() {
     const h = parseHash(location.hash);
     const d = M.default;
+    const at = $(location.hash.slice(1));
+    S.view = !Simple || (at && at.closest('#detailed')) ? 'detailed' : viewOf(h, tabView(), FIRST_VIEW);
     S.p = byId(M.params, h.p) ? h.p : d.param;
     S.r = byId(M.regions, h.r) ? h.r : d.region;
-    S.run = M.run_hours.includes(Number(h.run)) && h.run !== '' ? Number(h.run) : d.run_hour;
+    const run = h.run === undefined && S.view === 'simple' ? Simple.HOUR : h.run;
+    S.run = M.run_hours.includes(Number(run)) && run !== '' ? Number(run) : d.run_hour;
     S.lead = isFinite(Number(h.lead)) && h.lead !== '' ? Number(h.lead) : d.lead_h;
     S.w = byId(M.windows, h.w) ? h.w : d.window;
     S.m = h.m || '';
     fixState();
   }
 
-  /** Keep the lead time and score valid for the parameter and run (rain has its own of both). */
   function fixState() {
-    const L = leadsNow();
-    if (!L.includes(S.lead)) S.lead = nearestLead(L, S.lead);
-    if (!byId(metrics(), S.m)) S.m = param().rank_metric || metrics()[0].id;
+    Object.assign(S, fixed(M, S));
+    if (S.view !== 'simple') left = { ...S };
   }
 
+  const hashOf = (s) => '#' + new URLSearchParams({ view: s.view, p: s.p, r: s.r, run: s.run, lead: s.lead, w: s.w, m: s.m });
+
+  /** The address holds every choice, and each view's link the same choice in that view, so Back returns to it. */
   function writeState() {
-    const q = new URLSearchParams({ p: S.p, r: S.r, run: S.run, lead: S.lead, w: S.w, m: S.m });
-    history.replaceState(null, '', '#' + q.toString());
+    history.replaceState(null, '', hashOf(S));
+    $('v-simple').setAttribute('href', hashOf(fixed(M, { ...S, view: 'simple' })));
+    for (const id of ['v-detailed', 's-more']) $(id).setAttribute('href', hashOf(S.view === 'simple' ? detailedOf(M, S, left) : S));
   }
 
   /** Change the state. Between rain and the other parameters the lead time keeps its day: rain +54 to +78 h (day 3)
@@ -497,11 +556,14 @@
     $(id).replaceChildren(...items.map(([v, t, title]) => el('option', { value: String(v), text: t, title })));
   }
 
+  /** Does this click follow its link in this tab? */
+  const here = (e) => !(e.ctrlKey || e.metaKey || e.shiftKey || e.button);
+
   function buildControls() {
     fill('p', M.params.map((p) => [p.id, p.label]));
     fill('r', M.regions.map((r) => [r.id, r.label, r.rule]));
     fill('run', M.run_hours.map((h) => [h, pad2(h) + ' UTC']));
-    fill('w', M.windows.map((w) => [w.id, w.days + ' days' + (w.ranked ? '' : ', not ranked')]));
+    fill('w', M.windows.map((w) => [w.id, 'Last ' + w.days + ' days' + (w.ranked ? '' : ', not ranked')]));
     for (const k of KEYS) {
       $(k).addEventListener('change', (e) => set({ [k]: k === 'run' || k === 'lead' ? Number(e.target.value) : e.target.value }));
     }
@@ -509,16 +571,34 @@
     for (const [id, dir] of [['lead-prev', -1], ['lead-next', 1]]) {
       $(id).addEventListener('click', () => { const h = stepLead(leadsNow(), S.lead, dir); if (h !== S.lead) set({ lead: h }); });
     }
+    // the link under the simple view: the detailed one starts at its top, once the address has changed, so that Back
+    // returns to where the reader was
+    $('s-more').addEventListener('click', (e) => { if (here(e)) window.addEventListener('hashchange', () => scrollTo(0, 0), { once: true }); });
+    $('views').hidden = !Simple;
     const st = $('stations-link');
     if (M.stations_file) st.setAttribute('href', 'data/' + M.stations_file);
     else st.hidden = true;
     $('method-v').textContent = M.method_version;
     const ai = M.models.filter((m) => m.kind === 'AI').length;
-    $('intro').textContent = M.models.length + ' global models, ' + ai + ' AI and ' + (M.models.length - ai) +
-      ' physics-based, scored every day against weather-station reports (SYNOP and METAR) with the same rules for every model.';
+    $('intro').textContent = 'Every day we compare the forecasts of ' + M.models.length + ' global weather models, ' + ai + ' AI and ' +
+      (M.models.length - ai) + ' physics-based, with what weather stations around the world measured.';
+  }
+
+  /** Show the parts of the chosen view (style.css hides the others) and name it for eyes, ears and the browser tab. */
+  function showView() {
+    const v = S.view;
+    if (document.body.dataset.view && document.body.dataset.view !== v) $('view-said').textContent = (v === 'simple' ? 'Simple' : 'Detailed') + ' view';
+    document.body.dataset.view = v;
+    document.title = 'Weather model leaderboard, ' + v + ' view';
+    for (const x of ['simple', 'detailed']) {
+      if (x === v) $('v-' + x).setAttribute('aria-current', 'true');
+      else $('v-' + x).removeAttribute('aria-current');
+    }
+    $('skip').setAttribute('href', v === 'simple' ? '#s-now' : '#board');
   }
 
   function syncControls() {
+    showView();
     const L = leadsNow();
     fill('lead', L.map((h) => [h, lab(h)]));
     fill('m', metrics().map((m) => [m.id, menuLabel(m, S.p)]));
@@ -532,12 +612,12 @@
   }
 
   function renderStatus() {
-    $('updated').textContent = 'Updated ' + fmtUpdated(M.generated_at) + ' (' + ago(M.generated_at, Date.now()) + ').';
+    $('updated').textContent = 'Updated ' + ago(M.generated_at, Date.now()) + (S.view === 'simple' ? '' : ' (' + fmtUpdated(M.generated_at) + ')') + '.';
     const st = M.latest_runs.find((x) => parseUtc(x.run_init).getUTCHours() === S.run);
     if (!st) { $('status').textContent = 'No ' + pad2(S.run) + ' UTC run yet.'; return; }
     const waiting = st.models_expected.filter((m) => !st.models_in.includes(m)).map((m) => model(m).name);
-    $('status').textContent = 'Latest run ' + fmtRunDate(st.run_init) + ': ' + st.models_in.length + ' of ' +
-      st.models_expected.length + ' models in' + (waiting.length ? ', waiting for ' + andList(waiting) : '') + '.';
+    $('status').textContent = 'Newest forecasts, ' + fmtRunDate(st.run_init) + ' run: ' + st.models_in.length + ' of ' +
+      st.models_expected.length + ' models have arrived' + (waiting.length ? '. Not here yet: ' + andList(waiting) : '') + '.';
   }
 
   /* ---------------------------------------------------------------- data */
@@ -548,7 +628,7 @@
     return r.json();
   }
 
-  const findBoard = (p) => M.boards.find((b) => b.param === p && b.region === S.r && b.run_hour === S.run && b.window === S.w);
+  const findBoard = (p, run) => M.boards.find((b) => b.param === p && b.region === S.r && b.run_hour === run && b.window === S.w);
 
   // A failed fetch is not cached, so the next view retries it. A 404 means the page outlived its
   // manifest (old board files are removed after the next export): fetch the manifest again and
@@ -562,15 +642,15 @@
     return boards.get(file);
   }
 
-  async function loadBoard(p) {
-    const e = findBoard(p);
+  async function loadBoard(p, run = S.run) {
+    const e = findBoard(p, run);
     if (!e) return null;
     try {
       return await fetchBoard(e.file);
     } catch (err) {
       if (!/HTTP 404$/.test(err.message)) throw err;
       M = await getJson('data/manifest.json', { cache: 'no-cache' });
-      const e2 = findBoard(p);
+      const e2 = findBoard(p, run);
       if (!e2) return null;
       return fetchBoard(e2.file);
     }
@@ -600,7 +680,7 @@
     const t = thrOf(met);
     const tm = t + NB + 'mm';
     return p.label + ', ' + lab(h) + ': ' + { rmse: 'typical size of a miss (RMSE)', mae: 'average size of a miss (MAE)',
-      bias: 'average miss with its sign (bias)', ets: 'how well ' + tm + ' or more is forecast (ETS)',
+      bias: (ENDS[p.id] || ['too low', 'too high']).join(' or ') + ' on average (bias)', ets: 'how well ' + tm + ' or more is forecast (ETS)',
       sedi: 'how well rare totals of ' + tm + ' or more are forecast (SEDI)', fbi: 'how often ' + tm + ' or more is forecast (frequency bias)' }[met.replace(/\d+$/, '')];
   }
 
@@ -618,11 +698,16 @@
   /** The note under a table: late reports, and the dash under Days where a count is left out. */
   function casesNote(b, rows, i, few) {
     const dash = rows.some((m) => daysOf(b, m, i, few.includes(m)) === null);
-    return 'Runs from the newest ' + b.provisional_runs[i] + ' days can still change as late reports come in.' +
+    return 'The scores of the newest ' + b.provisional_runs[i] + ' days can still change, because some station reports come in late.' +
       (dash ? ' A dash under Days: on this board the count includes run dates with no station report.' : '');
   }
 
   /* ---------------------------------------------------------------- board table */
+
+  /** "AI", "Physics-based", "Physics-based, guided by AI" (GEM GDPS since 26 May 2026, its maker's change log); kindText
+   *  the same inside a line. */
+  const typeText = (md) => (KIND[md.kind] || md.kind) + (md.kind_note ? ', ' + md.kind_note : '');
+  const kindText = (md) => typeText(md).replace(/^P/, 'p');
 
   /** "ECMWF · starts from IFS", "NOAA NCEP · own analysis", "ECCC · starts from GDPS, unconfirmed". */
   function metaText(md) {
@@ -647,6 +732,12 @@
       el('span', { class: own || c === 'n' ? null : c[0] === 'b' ? 'better' : 'worse', text: signed(d, 1) }), iv ? el('span', { class: 'ci', text: '(' + iv + ')' }) : null);
   }
 
+  /** A share as a % cell; the simple view's shares stand in the table too, so the views can be put side by side. */
+  const pctCell = (id, i) => (m) => {
+    const v = m[id] ? m[id][i] : null;
+    return el('td', { class: 'num', text: v === null || v === undefined ? DASH : fmtNum(100 * v, 1) });
+  };
+
   function renderTable(b) {
     if (isRain(param())) return renderRainTable(b);
     const i = leadIndex(b.leads, S.lead);
@@ -670,7 +761,7 @@
     col('Model', '', '', (m) => el('th', { scope: 'row' }, model(m.model).name,
       m.version_break ? el('a', { class: 'ci', href: 'methodology.html#breaks', title: 'A version change falls inside this period' }, 'new version') : null,
       el('span', { class: 'mmeta', text: metaText(model(m.model)) })));
-    col('Type', '', '', (m) => el('td', {}, el('span', { class: 'sw ' + kindClass(m.model) }), KIND[model(m.model).kind] || model(m.model).kind));
+    col('Type', '', '', (m) => el('td', {}, el('span', { class: 'sw ' + kindClass(m.model) }), typeText(model(m.model))));
     col(metricSpec().label, u, 'num', num(met, 2));
     // the difference is in RMSE whatever the score shown, so its head says so beside MAE or bias (review, 23 Dec 2026)
     col((met === b.rank_metric ? '' : b.rank_metric.toUpperCase() + ' ') + 'vs ' + refName(b), '%', 'num', (m) => vsCell(m, b, i),
@@ -679,14 +770,12 @@
     for (const id of ['rmse', 'mae']) {
       if (id !== met) col(id.toUpperCase(), u, 'num opt', (m) => { const c = num(id, 2)(m); c.classList.add('opt'); return c; });
     }
+    if (p.close) col('Within ' + p.close + NB + u, '%', 'num', pctCell('close_share', i), 'Share of station checks with an error of at most ' + p.close + ' ' + u + ', the number of the simple view');
     if (p.shown.includes('activity') && hasAct(b)) {
       col('Activity', '', 'num opt', (m) => el('td', { class: 'num opt', text: fmtNum(m.activity[i], 2) }), 'Spread of the forecast over time divided by that of the observations, median over stations');
     }
     if (p.shown.includes('large_err_share') && p.large_error !== null) {
-      col('Errors > ' + p.large_error + NB + u, '%', 'num opt', (m) => {
-        const v = m.large_err_share[i];
-        return el('td', { class: 'num opt', text: v === null || v === undefined ? DASH : fmtNum(100 * v, 1) });
-      }, 'Share of station checks with an error above ' + p.large_error + ' ' + u);
+      col('Errors > ' + p.large_error + NB + u, '%', 'num', pctCell('large_err_share', i), 'Share of station checks with an error above ' + p.large_error + ' ' + u);
     }
     col('Days', '', 'num', (m) => daysCell(b, m, i, few.includes(m)), DAYS_TITLE);
     drawRows(b, cols, group, few);
@@ -772,7 +861,7 @@
     const num = (id, cls) => (m) => el('td', { class: 'num' + (id === met ? ' key' : cls ? ' ' + cls : ''), text: fmtVal(id, scoreAt(b, m, id, i)) });
     if (ranked) col('#', '', (m) => el('td', { text: m.ranked && m.rank[i] ? m.rank[i] : DASH }));
     col('Model', '', (m) => el('th', { scope: 'row' }, model(m.model).name, el('span', { class: 'mmeta', text: metaText(model(m.model)) })));
-    col('Type', '', (m) => el('td', {}, el('span', { class: 'sw ' + kindClass(m.model) }), KIND[model(m.model).kind] || model(m.model).kind));
+    col('Type', '', (m) => el('td', {}, el('span', { class: 'sw ' + kindClass(m.model) }), typeText(model(m.model))));
     col(metricSpec().label, 'num', num(met));
     // the chart's second column, frequency bias or ETS at the same threshold, where the columns below lack it
     const two = barCols(met, true, [])[1];
@@ -784,6 +873,9 @@
     for (const [id, cls] of [['ets10', 'opt'], ['sedi50', 'opt'], ['fbi1', 'opt2']]) {
       if (id !== met) col(byId(RAIN_METRICS, id).label, 'num ' + cls, num(id, cls));
     }
+    const pt = thrOf(met) === '10' ? '10' : '1';
+    col('Caught ' + mm(pt) + ', %', 'num', pctCell('caught' + pt, i), 'Of the observed totals of at least ' + pt + ' mm, the share that was forecast (hit rate)');
+    col('False alarms ' + mm(pt) + ', %', 'num', pctCell('false' + pt, i), 'Of the forecast totals of at least ' + pt + ' mm, the share that did not come (false alarm ratio)');
     col('Days', 'num', (m) => daysCell(b, m, i, few.includes(m)), DAYS_TITLE);
     drawRows(b, cols, group, few);
     renderAbsent(b, (m) => m.runs[i] > 0, (md) => param().models.includes(md.id));
@@ -833,7 +925,7 @@
     const unit = (k) => (rain || k === 'activity' ? '' : ' ' + du(b.unit));
     const val = (k) => { const x = scoreAt(b, m, k, i); return x === null ? 'no value' : fmtVal(k, x) + unit(k); };
     const v = scoreAt(b, m, S.m, i);
-    const out = [colName(S.m) + ': ' + val(S.m), md.name + ', ' + (md.kind === 'AI' ? 'AI' : 'physics-based') + ', ' + md.producer];
+    const out = [colName(S.m) + ': ' + val(S.m), md.name + ', ' + kindText(md) + ', ' + md.producer];
     // The difference from the reference. Above the line only while the reference is above it too: at +198 h IFS
     // was below the line and the rain tooltips compared on other days (review, 23 Dec 2026). Below the line it is
     // paired on the model's own days and says so. Rain: the paired ETS difference at 1 mm; at other thresholds the
@@ -1051,10 +1143,11 @@
       const rank = !isOwn && ranked && m.ranked && m.rank[i] ? m.rank[i] : '';
       const nd = isOwn ? ownDays(b, m, i) : null;
       const md = model(m.model);
-      // the kind in words beside the name, so it is not told by the bar colour alone (review, 23 Dec 2026)
+      // the kind in words beside the name, so it is not told by the bar colour alone (review, 23 Dec 2026), and who
+      // makes it (24 Dec 2026: two test readers asked who GEML, GDPS and CIRA are)
       const r = el('div', { class: 'brow' + (isOwn ? ' few' : ''), role: 'img', tabindex: '-1', 'aria-label': (rank ? 'Rank ' + rank + '. ' : '') + lines.join('. ') },
         el('span', { class: 'bname' }, rank ? el('span', { class: 'brank', text: rank }) : null, md.name,
-          el('span', { class: 'bkind', text: md.kind === 'AI' ? 'AI' : 'physics-based' }),
+          el('span', { class: 'bkind', text: md.producer + ' · ' + kindText(md) }),
           isOwn ? el('span', { class: 'bruns', text: nd !== null ? nd + ' of ' + b.runs_expected[i] + ' days' + (b.demo ? '' : ' at this lead') : 'days not counted' }) : null),
         ...cols.map((c) => barCell(c, scoreAt(b, m, c.id, i), m, isOwn, flat)));
       const show = () => { const c = r.querySelector('.bbar') || r; const q = c.getBoundingClientRect(); showTip(lines, q.left, q.bottom + 6, r.getBoundingClientRect().top); };
@@ -1099,7 +1192,7 @@
     }
     notes.push(...why);
     if (ids.includes('activity') && (met === 'rmse' || met === 'mae')) {
-      notes.push('Activity sits beside the error because a forecast smoother than the weather can score a smaller error without forecasting the swings.');
+      notes.push('Activity is there because a forecast that plays safe, smoother than the weather, can have a smaller error without showing the ups and downs.');
     }
     if (!rain && (p.shown || []).includes('activity') && !act) {
       notes.push((b.window_days < 10 ? 'No activity in a ' + b.window_days + '-day window' : 'No activity yet') + ': it needs at least 10 runs at a station.');
@@ -1180,7 +1273,7 @@
       const svg = sv('svg', { viewBox: '0 0 ' + W + ' ' + H, width: W, height: H, role: 'img' });
       const t = sv('title', {});
       // read aloud: "no value", not a dash, and the own days that the fading shows (review, 23 Dec 2026)
-      t.textContent = md.name + ', ' + (md.kind === 'AI' ? 'AI' : 'physics-based') + ', ' + colName(metric) + ' at ' + lab(S.lead) + ': ' + (vals[i] === null ? 'no value' : fmtVal(metric, vals[i]) + unit) +
+      t.textContent = md.name + ', ' + kindText(md) + ', ' + colName(metric) + ' at ' + lab(S.lead) + ': ' + (vals[i] === null ? 'no value' : fmtVal(metric, vals[i]) + unit) +
         (few ? ', on its own days at this lead time' : '');
       svg.append(t);
       for (const v of yt) {
@@ -1327,9 +1420,9 @@
     });
     $('heat').replaceChildren(el('thead', {}, h1, h2), el('tbody', {}, ...body));
     swipeHint();
-    $('sc-cap').textContent = 'RMSE difference from ' + ref + ' in %, for ' + andList(PS.map((p) => shortParam(p).toLowerCase())) + ' at day ' +
-      andList(days.map((h) => String(h / 24))) + '. ' + regionLabel() + ', ' + pad2(S.run) + ' UTC runs, ' + b0.window_days +
-      ' days. Blue: smaller error than ' + ref + '; red: larger.';
+    $('sc-cap').textContent = 'How much smaller or larger the typical miss (RMSE) of each model is than that of ' + ref + ', in %, ' +
+      andList(days.map((h) => String(h / 24))) + ' days ahead. Blue: smaller, so closer to the stations; red: larger. The colours do not mean cold and warm. ' +
+      regionLabel() + ', ' + pad2(S.run) + ' UTC runs, last ' + b0.window_days + ' days.';
     const steps = [['b4', '≤ −20', '20 % or more smaller'], ['b3', '−10', '10 to 20 % smaller'], ['b2', '−5', '5 to 10 % smaller'], ['b1', '−2', '2 to 5 % smaller'],
       ['n', '0', 'within 2 %'], ['r1', '+2', '2 to 5 % larger'], ['r2', '+5', '5 to 10 % larger'], ['r3', '+10', '10 to 20 % larger'], ['r4', '≥ +20', '20 % or more larger']];
     // the nine steps in one unbroken strip, so a phone does not wrap the scale in its middle (review, 23 Dec 2026)
@@ -1375,6 +1468,7 @@
     }
     if (my !== token) return;
     if (!b) { showEmpty('No scores yet for this choice.'); return; }
+    if (S.view === 'simple') { lastBoard = null; Simple.draw(b); return; }
     for (const id of SECTIONS) $(id).hidden = false;
     renderTable(b);
     renderBars(b);
@@ -1390,6 +1484,7 @@
     for (const id of SECTIONS) $(id).hidden = true;
     lastBoard = null;
     for (const id of ['qc', 'notes', 'absent', 'cases', 'bars-rows', 'bars-read']) $(id).replaceChildren();
+    if (Simple) Simple.draw(null);
   }
 
   // The menu and skip links point at sections (#board, #scorecard). The address hash holds the filters, so
@@ -1404,6 +1499,18 @@
     return true;
   }
 
+  /** Follow a link to a part of the page. A part of the detailed view opens that view first, as a step Back undoes;
+   *  typed: the address already is that step. */
+  async function goTo(id, typed) {
+    if (S.view === 'simple' && $(id) && $(id).closest('#detailed')) {
+      tabView('detailed');
+      history[typed ? 'replaceState' : 'pushState'](null, '', $('v-detailed').getAttribute('href'));
+      readState();
+      await render();
+    }
+    if (jump(id, true) && typed) writeState();
+  }
+
   async function init() {
     const first = location.hash.slice(1);
     const section = first && !first.includes('=') ? first : '';
@@ -1415,20 +1522,27 @@
     }
     readState();
     buildControls();
+    if (Simple) Simple.init({ el, sv, S, set, M: () => M, model, param, board: loadBoard, here, hash: (changes) => hashOf({ ...S, ...changes }) });
     writeState();
     window.addEventListener('hashchange', () => {
-      if (!location.hash.includes('=')) { if (jump(location.hash.slice(1), true)) writeState(); return; }
+      if (!location.hash.includes('=')) { goTo(location.hash.slice(1), true); return; }
       readState();
+      tabView(S.view); // Back changes the view of the tab too
+      writeState();
       render();
     });
     document.addEventListener('click', (e) => {
       const a = e.target.closest && e.target.closest('a[href^="#"]');
-      if (a && jump(a.getAttribute('href').slice(1), true)) e.preventDefault();
+      const id = a && a.getAttribute('href').slice(1);
+      if (id && $(id)) { e.preventDefault(); goTo(id); }
     });
     let rt = 0;
     window.addEventListener('resize', () => {
       clearTimeout(rt);
-      rt = setTimeout(() => { if (lastBoard && !$('lead-time').hidden) { renderPanels(lastBoard); fitAxisWords(); fitTicks(); swipeHint(); } }, 150);
+      rt = setTimeout(() => {
+        if (S.view === 'simple') Simple.resize();
+        else if (lastBoard && !$('lead-time').hidden) { renderPanels(lastBoard); fitAxisWords(); fitTicks(); swipeHint(); }
+      }, 150);
     });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('tip').hidden = true; });
     // On a phone the menus fold under one line, so the chart is on the first screen (review, 23 Dec 2026: only

@@ -16,7 +16,7 @@
       <a href="index.html">Leaderboard</a>
       <a href="index.html#lead-time">By lead time</a>
       <a href="index.html#scorecard">Scorecard</a>
-      <a href="methodology.html" aria-current="page">Methodology</a>
+      <a href="methodology.html" aria-current="page">How it works</a>
       <a href="#credits">Data credits</a>
     </nav>
   </div>
@@ -25,11 +25,23 @@
 <main class="doc wrap">
   <h1>How the scores are made</h1>
   <p class="meta">Method version 1</p>
+  <h2 id="short">In short</h2>
+  <ol>
+    <li>We take the forecasts that nine global weather models start at 00 and 12 UTC every day.</li>
+    <li>We wait for the weather to happen and collect what weather stations measured: temperature, dewpoint, wind, pressure and rain.</li>
+    <li>We hold every forecast against the station report for the same place and hour, up to 10 days ahead.</li>
+    <li>Broken or doubtful station reports are left out by fixed rules, the same for every model.</li>
+    <li>We compare models only on the same stations, days and hours, over the last 30 days. The site is new, so some lists rest on fewer days so far; the page says how many.</li>
+  </ol>
+  <p>The simple view shows the result as counts of 100, the detailed view as the scores that weather services use. Everything below is for readers who want to check us.</p>
+
+  <h2 id="method">The method</h2>
   <p>Every model is scored the same way on the same station checks: nearest native grid point, WMO lead times, one shared quality control, one shared sample, 30-day windows with bootstrap intervals. In the chart and the table, RMSE sits beside bias, and beside activity where stations have at least 10 runs; the scorecard and the panels by lead time show it alone.</p>
   <p>The method is based on WMO-No. 485, Appendix 2.2.33.</p>
 
   <nav aria-label="Contents">
     <ul class="toc">
+      <li><a href="#simple">The simple view</a></li>
       <li><a href="#truth">Truth sources</a></li>
       <li><a href="#matching">Matching</a></li>
       <li><a href="#height">Height correction</a></li>
@@ -47,6 +59,17 @@
       <li><a href="#changelog">Changelog</a></li>
     </ul>
   </nav>
+
+  <h2 id="simple">The simple view</h2>
+  <p>The simple view shows the same forecasts, station checks and shared sample as the detailed view, from the last 30 days or as many as there are so far, as shares of 100 instead of scores. It shows whole days ahead, so temperature, dewpoint, wind and pressure are checked at the hour the run started: 12 UTC, which is early afternoon in Europe, or 00 UTC through the link under the answer. The two hours can give different orders. Rain is from the 00 UTC run. The detailed view has the hours between. A model is listed once it has enough runs to share the sample (see <a href="#homogenisation">shared sample</a>). Where one or a few models came closest, the answer over the list also gives the numbers of ECMWF IFS and GFS, so that the European and the American physics model can always be compared.</p>
+  <ul>
+    <li><strong>Close forecasts:</strong> of 100 forecasts, how many were within a limit of what the station measured: 2&nbsp;°C for temperature and dewpoint, 2.5&nbsp;m/s (9&nbsp;km/h) for wind speed, 2&nbsp;hPa for pressure. The <a href="https://www.metoffice.gov.uk/blog/2026/how-accurate-was-the-met-office-forecast-during-a-record-laden-spring-">Met Office</a>, the <a href="https://www.nationaltribune.com.au/understanding-forecast-accuracy-and-verification/">Australian Bureau of Meteorology</a> and <a href="https://www.smhi.se/kunskapsbanken/meteorologi/vaderprognoser/hur-mats-prognosers-traffsakerhet">SMHI</a> also judge temperature by 2&nbsp;°C, and <a href="https://www.dwd.de/DE/wetter/schon_gewusst/qualitaetvorhersage/qualitaetvorhersage_node.html">Deutscher Wetterdienst</a> judges wind by 2.5&nbsp;m/s. For dewpoint and pressure we found no limit in public use, so these two are our own choice.</li>
+    <li><strong>The order can differ from the detailed view,</strong> which ranks by RMSE: a few very large misses raise RMSE a lot and this share hardly at all. Like RMSE, the share favours a smooth forecast (see <a href="#rmse-caveat">the RMSE caveat</a>).</li>
+    <li><strong>Rain is always a pair.</strong> Of the station days with at least 1 mm (or 10 mm), how many the model had forecast; and of the station days it forecast that much, on how many it came. With the hits a, false alarms b and misses c of the rain boards: a / (a + c) and a / (a + b). Someone who forecasts rain every day gets 100 on the first, so neither number stands alone. The models are listed by ETS, which counts both. Under 25 station days with that much rain, no numbers are given.</li>
+    <li><strong>The bracket,</strong> no clear difference: the models are sorted by the number shown (rain: ETS). The bracket holds the first model and the next ones as long as the 95&nbsp;% interval of their paired difference from the first includes zero, from the same bootstrap as the ranking. A model that prints the same number as the last one in the bracket is put in it too. Below the bracket we make no claim: two neighbours there can be just as hard to tell apart. With station checks on fewer than 10 days there is no bracket and no model is called closest, because the interval is too narrow on so few days: of six equal models in a simulation, this test put one alone in front in 30&nbsp;% of cases with 5 days, 6&nbsp;% with 10 and 1&nbsp;% with 19. The 10 is our own choice.</li>
+    <li><strong>Without a forecast,</strong> the dashed line: what one gets by always giving each station's own average of the window's other days at the same hour. A station needs at least 10 such days, and the line is drawn only where those stations hold at least 60 % of the station checks. It is a strict line, because nobody knows that average beforehand. A model that falls to it comes close no more often than that average, though it can still follow the changes of the weather. For rain it is the share of station days with that much rain, which is how often a forecast of rain on every day comes true, and any other guess that knows nothing of the weather.</li>
+    <li><strong>Clearly better than having no forecast</strong> means at least 3 of 100 more than the dashed line, counted on the whole numbers shown. Where only some of the models that show no clear difference are, the page names and brackets only those. The number of days ahead that a model beats having no forecast is the last such day before two days in a row without one. One weak day does not end it, because with few days of checks a single day can be chance. A day ahead with checks on fewer than 10 days does not count. This is about the share of close forecasts only: on a few of the later days a model is over the line and its average miss is still larger than without a forecast. The 3 is our own choice.</li>
+  </ul>
 
   <h2 id="truth">Truth sources</h2>
   <ol>
@@ -247,6 +270,7 @@
       <tr><td>1</td><td>23 December 2026: two more rain checks after looking at the first scored cases. A total of 999.9 mm, which two Danish stations sent on dry days, is a code value. A 24 h total may not be smaller than the station's own shorter totals inside it: Tivat sent 0.0 mm for two days on which its own 6 h and 12 h totals held 17 mm. Days with totals from only a few stations, from before our archive began, are left out; they had counted as full runs. A total of 100 mm or more is judged once, against the newest forecasts for its day, and no longer in each run on its own: Ponza's 258 mm had been kept in some runs and left out in others. All rain runs were scored again.</td></tr>
       <tr><td>1</td><td>23 December 2026: availability is judged per report type, only at the times our archive holds it. Before, SYNOP stations were judged on days before our SYNOP archive began and most failed; the past 31 days were scored again.</td></tr>
       <tr><td>1</td><td>24 December 2026: GEM GDPS was labelled physics-based only. It has been guided by the AI model GEML since 26 May 2026, so the label and the break log now say so. No score changes.</td></tr>
+      <tr><td>1</td><td>24 December 2026: a simple view in plain words beside the detailed one, with its own numbers on every board: the share of close forecasts, the two rain shares, what one gets without a forecast, and which models show no clear difference. No change to the scores or the ranking.</td></tr>
     </tbody>
   </table>
 </main>

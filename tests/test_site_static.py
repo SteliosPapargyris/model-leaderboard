@@ -9,6 +9,7 @@ Regenerate with ``.venv/bin/python tests/test_site_static.py --write``.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import math
@@ -31,7 +32,7 @@ from mlb import config, schema  # noqa: E402
 
 SITE = ROOT / "site"
 FIXTURES = SITE / "fixtures"
-PAGE_FILES = ("index.html", "app.js", "style.css", "methodology.html", "favicon.svg")
+PAGE_FILES = ("index.html", "app.js", "simple.js", "style.css", "methodology.html", "favicon.svg")
 SYNTHETIC_NOTE = "Development fixture: every number on this board is synthetic, not a result."
 GENERATED_AT = datetime(2026, 12, 20, 9, 14, tzinfo=timezone.utc)
 
@@ -449,6 +450,200 @@ process.stdout.write(JSON.stringify(out));
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_app_js_view_of_an_address() -> None:
+    """The view an address opens (24 Dec 2026): its own; an address from before the switch the detailed view it was
+    made on; else the view last chosen in the tab; else the first one. Anything unknown is ignored."""
+    script = r"""
+const A = require(process.argv[1]);
+const at = (hash, kept) => A.viewOf(A.parseHash(hash), kept, 'simple');
+process.stdout.write(JSON.stringify([
+  at('', null), at('', 'detailed'), at('', 'nonsense'), at('#view=detailed', 'simple'), at('#view=simple&m=mae', 'detailed'),
+  at('#p=t2m&r=greece&run=12&lead=96&w=7d&m=mae', 'simple'), at('#p=t2m&r=greece', null), at('#view=x&r=greece', 'detailed'),
+  A.viewOf({}, null, 'detailed')]));
+"""
+    res = subprocess.run([NODE, "-e", script, str(SITE / "app.js")], check=True, capture_output=True, text=True)
+    assert json.loads(res.stdout) == ["simple", "detailed", "simple", "detailed", "simple", "detailed", "simple", "detailed",
+                                      "detailed"]
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_app_js_views_keep_the_choice() -> None:
+    """The state each view allows, and the way back to the detailed view (review of the simple view, 24 Dec 2026)."""
+    script = r"""
+const A = require(process.argv[1]);
+const every = (from, to, by) => { const out = []; for (let h = from; h <= to; h += by) out.push(h); return out; };
+const M = {default: {run_hour: 0, window: '30d'}, leads: every(6, 240, 6), params: [{id: 't2m', rank_metric: 'rmse'},
+  {id: 'precip24', kind: 'rain', rank_metric: 'ets1', leads: {'00': every(30, 222, 24), '12': every(42, 234, 24)}}]};
+const s = (view, p, r, run, lead, w, m) => ({view, p, r, run, lead, w, m});
+const words = (o) => [o.view, o.p, o.r, o.run, o.lead, o.w, o.m].join(' ');
+const simple = (d, more) => A.fixed(M, {...d, view: 'simple', ...more});
+const rain = s('detailed', 'precip24', 'europe', 12, 90, '7d', 'ets50');
+const temp = s('detailed', 't2m', 'europe', 12, 78, '7d', 'bias');
+let trip = rain;
+for (let k = 0; k < 4; k++) trip = A.detailedOf(M, simple(trip), trip);
+process.stdout.write(JSON.stringify([simple(rain), trip, A.detailedOf(M, simple(rain, {r: 'greece'}), rain), A.detailedOf(M, simple(rain, {m: 'ets10'}), rain),
+  simple(temp), A.detailedOf(M, simple(temp), temp), A.detailedOf(M, simple(temp, {lead: 96, run: 0}), temp), A.detailedOf(M, simple(temp, {r: 'greece'}), null),
+  A.fixed(M, s('simple', 't2m', 'x', 0, 99999, '30d', '')), A.fixed(M, s('detailed', 'precip24', 'x', 0, 72, '30d', 'rmse'))].map(words)));
+"""
+    res = subprocess.run([NODE, "-e", script, str(SITE / "app.js")], check=True, capture_output=True, text=True)
+    assert json.loads(res.stdout) == [
+        # +66 to +90 h of the 12 UTC run is day 4; so is +78 to +102 h of the 00 UTC run. 50 mm is not in the simple view
+        "simple precip24 europe 0 102 30d ets1", "detailed precip24 europe 12 90 7d ets50",
+        # another place, or 10 mm: its own run and window, day 4 still, and the score as far as it fits
+        "detailed precip24 greece 12 90 7d ets1", "detailed precip24 europe 12 90 7d ets10",
+        # whole days only, the hour stays; back as it was; then with another day and hour; and with nothing to go back to
+        "simple t2m europe 12 72 30d bias", "detailed t2m europe 12 78 7d bias", "detailed t2m europe 0 96 7d bias", "detailed t2m greece 12 72 30d bias",
+        "simple t2m x 0 240 30d rmse", "detailed precip24 x 0 78 30d ets1"]
+
+
+# Two small boards for the simple view, made by hand. Day 1 to 4 are at places 1 to 4 of the lists; place 0 is +6 h.
+# Day 4 of T has checks on 9 days only, under the 10 that a group needs.
+_SIMPLE = r"""
+const A = require(process.argv[1]);
+const M = (model, close, group, o) => ({model, close_share: close, close_group: group, runs: [9, 9, 9, 9, 9], in_sample: [1, 1, 1, 1, 1],
+  mae: [1, 1.44, 1.5, 2, 2], bias: [0, -0.04, 0.5, -1.25, 0], ...o});
+const ids = ['ifs025', 'aifs_single', 'gfs025', 'aigfs', 'icon', 'gdps', 'geml'];
+const T = {param: 't2m', leads: [6, 24, 48, 72, 96], shared_days: [19, 19, 19, 19, 9], window_days: 30,
+  usual: {close_share: [0.5, 0.48, 0.48, null, 0.48], mae: [2, 2, 2, null, 2]},
+  models: [
+    M('gdps', [0.9, 0.66, 0.60, 0.55, 0.40], [1, 3, 1, 1, 1]), M('gfs025', [0.9, 0.66, 0.61, 0.54, 0.41], [1, 2, 1, 1, 1]),
+    M('ifs025', [0.9, 0.73, 0.50, 0.53, 0.60], [1, 2, 2, 1, 1]), M('aifs_single', [0.9, 0.79, 0.62, 0.52, 0.42], [1, 1, 1, 1, 1]),
+    M('aigfs', [0.9, 0.99, 0.99, 0.99, 0.99], [null, null, null, null, null], {runs: [2, 2, 2, 2, 2], in_sample: [0, 0, 0, 0, 0]}),
+    M('icon', [null, null, null, null, null], [null, null, null, null, null], {runs: [2, 2, 2, 2, 0], in_sample: [0, 0, 0, 0, 0]})]};
+const R = {param: 'precip24', leads: [30, 54], cases: [200, 200], events: {'1': [66, 66], '10': [24, 25]}, shared_days: [12, 12], window_days: 30,
+  models: [
+    {model: 'gfs025', runs: [5, 5], in_sample: [1, 1], ets1: [0.50, 0.40], ets1_group: [1, 2], caught1: [0.86, 0.80], false1: [0.25, 0.655], ets10: [0.2, 0.2], ets10_group: [1, 1], caught10: [0.5, 0.5], false10: [0.4, 0.4]},
+    {model: 'ifs025', runs: [5, 5], in_sample: [1, 1], ets1: [0.52, 0.45], ets1_group: [1, 1], caught1: [0.91, 0.90], false1: [0.28, 0.30], ets10: [0.3, 0.3], ets10_group: [1, 1], caught10: [0.6, 0.6], false10: [0.4, null]}]};
+const t2m = A.weatherOf('t2m', 'rmse'), rain = A.weatherOf('precip24', 'ets1'), rain10 = A.weatherOf('precip24', 'ets10');
+const names = (rows) => rows.map((m) => m.model);
+"""
+
+
+def _simple(expr: str) -> object:
+    """Run ``expr`` (a list of expressions) on the hand-made boards in node."""
+    res = subprocess.run([NODE, "-e", _SIMPLE + f"process.stdout.write(JSON.stringify([{expr}]));", str(SITE / "simple.js")],
+                         check=True, capture_output=True, text=True)
+    return json.loads(res.stdout)
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_simple_js_numbers_known_answers() -> None:
+    """The numbers of the simple view (24 Dec 2026), on two boards worked out by hand."""
+    subprocess.run([NODE, "--check", str(SITE / "simple.js")], check=True, capture_output=True)
+    # whole days only, and their places in the lists; a rain day is the one that holds 18 of the 24 hours
+    assert _simple("A.daysOn(T, t2m), A.daysOn(R, rain), rain.t, rain10.t, A.weatherOf('nothing', '')") == [
+        [[1, 1], [2, 2], [3, 3], [4, 4]], [[1, 0], [2, 1]], "1", "10", None]
+    # counts of 100: within the limit; rain as [came true, were forecast], 1 - 0.655 = 0.345 is 34 of 100, as 0.655 is 66
+    assert _simple("A.numbers(t2m, T.models[0], 1), A.numbers(rain, R.models[0], 0), A.numbers(rain, R.models[0], 1), "
+                   "A.numbers(rain10, R.models[1], 1), A.of100(null)") == [[66], [75, 86], [34, 80], [None, 60], None]
+    # the line without a forecast: the board's yardstick; rain 66 rainy of 200 station days = 33 of 100; none on an old board
+    assert _simple("A.lineAt(T, t2m, 1), A.lineAt(T, t2m, 3), A.lineAt(R, rain, 0), A.lineAt(R, rain10, 0), "
+                   "A.lineAt({leads: [24]}, t2m, 0)") == [48, None, 33, 12, None]
+    # rows: by group, then by the printed number. gfs025 (2) and gdps (3) both print 66, so gdps goes with gfs025.
+    # aigfs has fewer days (99 is not shown), icon too, geml is not on the board
+    rows = "((i) => { const {shown, early, none} = A.rowsAt(T, t2m, i, ids); return [names(shown), A.groupsOf(T, t2m, shown, i), early, none]; })"
+    assert _simple(f"{rows}(1)")[0] == [["aifs_single", "ifs025", "gfs025", "gdps"], [1, 2, 2, 2], ["aigfs", "icon"], ["geml"]]
+    # day 2: three in group 1 by their number, ifs025 alone in group 2; day 3: all in one group; day 4: too few days for
+    # groups, though the board has them, so by number
+    assert [r[:2] for r in _simple(f"{rows}(2), {rows}(3), {rows}(4)")] == [
+        [["aifs_single", "gfs025", "gdps", "ifs025"], [1, 1, 1, 2]],
+        [["gdps", "gfs025", "ifs025", "aifs_single"], [1, 1, 1, 1]],
+        [["ifs025", "aifs_single", "gfs025", "gdps"], [None] * 4]]
+    # the same limit as the boards, and an hour that has a run
+    assert _simple("A.MIN_DAYS, A.HOUR") == [config.GROUP_MIN_DAYS, 12] and 12 in config.RUN_HOURS
+    # rain is ordered by ETS, not by either number; a model with a number missing is not shown
+    assert _simple("names(A.rowsAt(R, rain, 0, ids).shown), names(A.rowsAt(R, rain10, 1, ids).shown)") == [["ifs025", "gfs025"], ["gfs025"]]
+    # days ahead, line 48, at least 3 of 100 over it: gdps 66, 60, (no line), and day 4 has too few days -> 2 of 2;
+    # ifs025 73, 50 -> 1 of 2; aigfs is not compared on any day
+    assert _simple("A.reach(T, t2m, T.models[0]), A.reach(T, t2m, T.models[2]), A.reach(T, t2m, T.models[4])") == [
+        {"last": 2, "of": 2}, {"last": 1, "of": 2}, None]
+    # line 50; 60, 52, 58, 51, 52, 70: day 2 is weak alone, days 4 and 5 in a row end it, and day 6 does not count any more.
+    # A model that never gets 3 over the line has no day. With checks on 9 days from day 4 on, only days 1 to 3 count
+    assert _simple("...((L) => [[60, 52, 58, 51, 52, 70], [52, 51, 60, 60, 60, 60], [53, 52, 51, 50, 50, 50], [60, 60, 60, 60, 60, 60]].map((v, k) => A.reach("
+                   "{leads: L, shared_days: L.map((h) => (k === 3 && h > 72 ? 9 : 10)), usual: {close_share: L.map(() => 0.5)}, models: []}, t2m, M('x', v.map((n) => n / 100), [], "
+                   "{runs: L, in_sample: L}))))([24, 48, 72, 96, 120, 144])") == [
+        {"last": 3, "of": 6}, {"last": 0, "of": 6}, {"last": 1, "of": 6}, {"last": 3, "of": 3}]
+    # rain, line 33: ifs025 72 and 70 -> both days; gfs025 75, then 34, under 33 + 3 -> 1
+    assert _simple("A.reach(R, rain, R.models[1]), A.reach(R, rain, R.models[0])") == [{"last": 2, "of": 2}, {"last": 1, "of": 2}]
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_simple_js_sentences_known_answers() -> None:
+    """The answer over the list and its short form in the list by kind of weather, for each thing a board can allow to say
+    (24 Dec 2026). A model is called closest only where its group number sets it apart."""
+    says = "((b, W, i) => { const v = A.verdict(b, W, i, ids); return [v.state, A.answer({b, W, i, close: 2, ...v}).map((x) => x.b || x).join('')" \
+           ".replace(/\\u00a0/g, ' '), A.brief(v).ids || A.brief(v).text]; })"
+    out = _simple(f"...[1, 2, 3, 4].map((i) => {says}(T, t2m, i)), ...[0, 1].map((i) => {says}(R, rain, i)), ...[0, 1].map((i) => {says}(R, rain10, i))")
+    near = "were within 2 °C of the measured temperature."
+    assert out == [
+        ["top", f"ECMWF AIFS came closest: of 100 forecasts, 79 {near} For comparison, ECMWF IFS had 73 and GFS 66. Without a forecast it would be 48.",
+         ["aifs_single"]],
+        ["top", f"ECMWF AIFS, GFS and GEM came closest, with no clear difference between them: of 100 forecasts, 60 to 62 {near} "
+                "For comparison, ECMWF IFS had 50. Without a forecast it would be 48.", ["aifs_single", "gfs025", "gdps"]],
+        ["same", f"No clear difference between the 4 models yet: of 100 forecasts, 52 to 55 {near}", "no clear difference between the 4 models"],
+        ["early", f"Too early to say which model came closest: only 9 days so far. Of 100 forecasts, 40 to 60 {near} Without a forecast "
+                  "it would be 48.", "too early to say"],
+        ["same", "No clear difference between the 2 models yet: of 100 rain forecasts, 72 and 75 came true, and of 100 rainy days, "
+                 "91 and 86 were forecast.", "no clear difference between the 2 models"],
+        ["top", "ECMWF IFS did best: of 100 rain forecasts, 70 came true, and of 100 rainy days, 90 were forecast.", ["ifs025"]],
+        ["dry", "Too few rainy days to say. Only 24 station days so far had 10 mm or more. Rain from 1 mm on, or Europe, has more.",
+         "too few rainy days to say"],
+        ["one", "Only GFS has enough days so far: of 100 forecasts of 10 mm or more, 60 came true, and of 100 days with 10 mm or more, "
+                "50 were forecast.", "too early to say"]]
+    # the best model is 2 of 100 over the line, or 3 under it: that comes before who was closest. Without any model there
+    # is nothing to say. Of three alike, 62, 61 and 60 with a line of 59, one is 3 over it: only that one is named. Rain: 34 came true, a guess gets 33
+    two = "((a, z, line, n) => ({leads: [24], usual: {close_share: [line]}, shared_days: [n], models: [M('ifs025', [a], [1]), M('gfs025', [z], [2])]}))"
+    alike = "{...T, usual: {close_share: [0, 0, 0.59]}}"
+    wet = "{...R, models: R.models.map((m) => ({...m, false1: [0.66, 0.66]}))}"
+    assert _simple(f"{says}({two}(0.5, 0.49, 0.48, 14), t2m, 0), {says}({two}(0.45, 0.4, 0.48, 14), t2m, 0), {says}({two}(0.45, 0.4, 0.48, 9), t2m, 0), "
+                   f"{says}({{leads: [24], models: []}}, t2m, 0), {says}({alike}, t2m, 2), {says}({wet}, rain, 0)") == [
+        ["line", f"No model did clearly better than simply taking the average temperature of these weeks: of 100 forecasts, 50 and 49 {near} "
+                 "The average gets 48.", "no model clearly better than having no forecast"],
+        ["line", f"No model did better than simply taking the average temperature of these weeks: of 100 forecasts, 45 and 40 {near} "
+                 "The average gets 48.", "no model clearly better than having no forecast"],
+        ["early", f"Too early to say which model came closest: only 9 days so far. Of 100 forecasts, 45 and 40 {near} Without a "
+                  "forecast it would be 48.", "too early to say"],
+        ["none", "Too early to say: no model has enough days yet.", "too early to say"],
+        ["few", f"Only ECMWF AIFS did clearly better than simply taking the average temperature of these weeks: of 100 forecasts, 62 {near} "
+                "The average gets 59. For comparison, GFS had 61 and ECMWF IFS 50.", ["aifs_single"]],
+        ["line", "No model was clearly better than a guess: of 100 rain forecasts, 34 came true, and of 100 rainy days, 91 and 86 were "
+                 "forecast. Always saying rain gets 33.", "no model clearly better than having no forecast"]]
+    # the bracket holds the models the answer names, two or more: one here, three, all four, none on too few days, one of three
+    tied = "((b, W, i) => A.verdict(b, W, i, ids).tied)"
+    assert _simple(f"...[1, 2, 3, 4].map((i) => {tied}(T, t2m, i)), {tied}({alike}, t2m, 2), {tied}({two}(0.5, 0.49, 0.48, 14), t2m, 0)") == [0, 3, 4, 0, 0, 0]
+    # more names than four are counted, not listed; the average miss in words, in the unit shown
+    five = "{state: 'top', top: ids.slice(0, 5).map((model) => ({model})), shown: [1, 2, 3, 4, 5, 6]}"
+    assert _simple(f"A.brief({five}).text, A.brief({{state: 'top', top: ids.slice(0, 4).map((model) => ({{model}})), shown: ids}}).ids.length, "
+                   "...[1, 2, 3].map((i) => A.missWords(t2m, T.models[0], i)), A.missWords(A.weatherOf('wspd10'), T.models[0], 2), "
+                   "A.within(A.weatherOf('wspd10'), 2.5), A.missWords(t2m, {mae: [1.65], bias: [-0.85]}, 0)") == [
+        "5 of the 6 models, with no clear difference", 4,
+        ["1.4\u00a0°C off on average", "neither too cold nor too warm"], ["1.5\u00a0°C off on average", "0.5\u00a0°C too warm"],
+        ["2.0\u00a0°C off on average", "1.3\u00a0°C too cold"], ["5.4\u00a0km/h off on average", "1.8\u00a0km/h too strong"],
+        "within 9\u00a0km/h",
+        # halves go up, though 1.65 and 0.85 are held as a little less (an independent recount, 24 Dec 2026)
+        ["1.7\u00a0°C off on average", "0.9\u00a0°C too cold"]]
+    # what the answer rests on: the checks where they are few, nothing where the answer has said it
+    assert _simple("A.basis({ranked: true, window_days: 30}, t2m, 0, 'top'), A.basis(T, t2m, 1, 'top'), A.basis(T, t2m, 1, 'one'), A.basis(T, t2m, 4, 'early'), "
+                   "A.basis({shared_days: [12], cases: [58]}, t2m, 0, 'same'), A.basis({shared_days: [5], cases: [58]}, rain, 0, 'dry')") == [
+        "From the last 30 days.", "From 19\u00a0days so far, so the order can still change.", "From 19\u00a0days so far.", "",
+        "From 12\u00a0days and 58 station checks so far, so the order can still change.", "From only 5\u00a0days so far."]
+    # how many days ahead, as the end of a sentence: a to e last [this many, of this many] days
+    ahead = "((b, ...v) => A.reachText(b, t2m, v.map((x, k) => ['abcdef'[k], x && {last: x[0], of: x[1]}])).replace(/\\u00a0/g, ' '))"
+    assert _simple(f"{ahead}(T, [4, 4], [4, 4]), {ahead}(T, [4, 4], [2, 4]), {ahead}(T, [4, 4], [1, 4], [3, 4], [1, 4]), {ahead}(T, [3, 4], [3, 4]), "
+                   f"{ahead}(T, [3, 4], [0, 4], [1, 4]), {ahead}(T, [0, 4], [0, 4]), {ahead}(T, [4, 4], [4, 4], [4, 4], [4, 4], [4, 4]), "
+                   f"{ahead}(T, [4, 4], [3, 4], [3, 4], [3, 4], [3, 4], [3, 4]), {ahead}(T, [2, 4], [1, 4], [1, 4], [1, 4], [1, 4], [1, 4]), "
+                   f"{ahead}(T, [4, 4], [3, 3], [2, 4]), {ahead}(T, [4, 4], [3, 3]), {ahead}(T, [1, 1], [1, 1]), "
+                   f"{ahead}(T, null), {ahead}({{leads: [24, 48], shared_days: [5, 3]}}, null), {ahead}({{leads: [24, 48], shared_days: [5, 5]}})") == [
+        "all 4 days we check, for every model.", "all 4 days for a, and 2 days for b.", "all 4 days for a, and 1 day for b and d; the others lie in between.",
+        "3 days for every model.", "3 days for a, and not even one for b; the others lie in between.", "not even one day, for any model.",
+        "all 4 days we check, for every model.", "all 4 days for a, and 3 days for the other 5.", "2 days for a, and 1 day for the other 5.",
+        # b ends after 3 days, as ICON does after 7: it lasts its own days, not "all" of them
+        "all 4 days for a, and 2 days for c; the others lie in between.", "all 4 days for a, and 3 days for b.", "the 1 day we check, for every model.",
+        "too early to say. The stations do not have enough days yet to know what no forecast would get.",
+        "too early to say, only 3 to 5 days so far.", "too early to say, only 5 days so far."]
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_app_js_redesign_known_answers() -> None:
     """Helpers of the 22 Dec 2026 page (scorecard colours, "x ago", the shared sample and its table order), by hand."""
     script = r"""
@@ -605,7 +800,7 @@ process.stdout.write(JSON.stringify({
     assert out["heads"] == [["RMSE, °C", "typical size of a miss; shorter is better"],
                             ["MAE, m/s", "average size of a miss; shorter is better"],
                             ["ETS ≥\u00a01\u00a0mm", "1 is perfect, 0 no better than chance; longer is better"],
-                            ["Activity", "1 is as lively as the weather; under 1 is smoother"]]
+                            ["Activity", "its ups and downs; 1 is as measured"]]
     # bias keeps its sign, and -0.004 rounds to an unsigned 0.00; ETS and SEDI to 3 decimals with a true minus
     assert out["vals"] == ["+0.30", "0.00", "0.516", "−0.023", "1.23", "–"]
     # RMSE never alone: bias beside it, activity where the parameter shows it and the board has it (a 7-day board has
@@ -670,13 +865,21 @@ def test_page_budgets_and_rules() -> None:
     no value, numbers for the models below the line, the reference rule, the phone layout). Dossier 8.4 planned 40 KB
     of app script plus about 50 KB for a charting library (uPlot) that was never used, so the planned first view is
     not exceeded. After the second review (23 Dec 2026: the scale over the bars, tick fitting, day names on rain lead
-    times, shared days on every board) it is 86 KiB, still under the 90 KB of script the dossier planned."""
+    times, shared days on every board) it is 86 KiB, still under the 90 KB of script the dossier planned.
+
+    24 Dec 2026: the simple view is a second page in the same files, with its own script (simple.js, up to 36 KiB), so
+    app.js, which holds the view switch, goes to 90 KiB and HTML and CSS to 38 KiB. What a reader downloads is the
+    packed size: all four files together stay under 60 KiB."""
     sizes = {f: (SITE / f).stat().st_size for f in PAGE_FILES}
-    assert sizes["app.js"] <= 86 * 1024, sizes
-    assert sizes["index.html"] + sizes["style.css"] <= 30 * 1024, sizes
+    assert sizes["app.js"] <= 90 * 1024, sizes
+    assert sizes["simple.js"] <= 36 * 1024, sizes
+    assert sizes["index.html"] + sizes["style.css"] <= 38 * 1024, sizes
+    packed = sum(len(gzip.compress((SITE / f).read_bytes())) for f in ("index.html", "app.js", "simple.js", "style.css"))
+    assert packed <= 60 * 1024, packed
     js = (SITE / "app.js").read_text()
-    for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
-        assert banned not in js, banned
+    for f in ("app.js", "simple.js"):
+        for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
+            assert banned not in (SITE / f).read_text(), (f, banned)
     for f in ("index.html", "methodology.html"):
         html = (SITE / f).read_text()
         assert "<script src=\"http" not in html and "cdn" not in html.lower(), f
