@@ -184,16 +184,21 @@ def test_close_share():
     assert rank.score_lead(rows.drop(columns="n_close"), days, models=[A, B], eligible={A, B}, key=("t",)).models[B].close_share is None
 
 
-def test_plain_ties():
-    """"About the same" by the close share (the simple view, 24 Dec 2026), 100 cases a day over 10 days."""
+def test_plain_groups():
+    """No clear difference by the close share (the simple view, 24 Dec 2026), 100 cases a day over 10 days."""
     n = np.full(10, 100.0)
     # A: 80 close every day. B: 89 and 69 in turn, 79 on average. C: 76 every day. D: 85 and 65 in turn, 75.
     close = {"a": np.full(10, 80.0), "b": np.tile([89.0, 69.0], 5), "c": np.full(10, 76.0), "d": np.tile([85.0, 65.0], 5)}
     # A less B is -2.3 or +4.3 over a 3-day block, so the interval holds zero: B goes with A. A less C is 4 every
     # day: C starts a group of its own, though B less C could be zero too (no chain). D goes with C.
-    assert rank.plain_ties(close, n, list(close), ("x",)) == {"a": False, "b": True, "c": False, "d": True}
-    assert rank.plain_ties({k: v[:3] for k, v in close.items()}, n[:3], list(close), ("x",)) == {}   # 3 days or fewer
-    assert rank.plain_ties(close, np.zeros(10), list(close), ("x",)) == {} and rank.plain_ties({}, n, [], ("x",)) == {}
+    assert rank.plain_groups(close, n, list(close), ("x",)) == {"a": 1, "b": 1, "c": 2, "d": 2}
+    assert rank.plain_groups({k: v[:3] for k, v in close.items()}, n[:3], list(close), ("x",)) == {}   # 3 days or fewer
+    assert rank.plain_groups(close, np.zeros(10), list(close), ("x",)) == {} and rank.plain_groups({}, n, [], ("x",)) == {}
+    # B at 78.6 on average and E at 78.5 every day both print 79 %: B goes with A, E starts the second group. A flag
+    # per model could not say which of the two printed 79s stands in A's group; the numbers do.
+    near = {"a": close["a"], "e": np.full(10, 78.5), "b": np.tile([88.6, 68.6], 5)}
+    assert [round(float(v.mean())) for v in near.values()] == [80, 78, 79]
+    assert rank.plain_groups(near, n, list(near), ("x",)) == {"a": 1, "b": 1, "e": 2}
 
 
 def test_float32_storage_does_not_move_errors_across_threshold():

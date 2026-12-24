@@ -327,7 +327,7 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
     by_lead = {int(k): g for k, g in s.groupby("lead_h")} if len(s) else {}
     dec = schema.JSON_DECIMALS
     per_model: dict[str, dict[str, list]] = {
-        m: {k: [] for k in ("rank", *schema.BOARD_METRICS, "close_tie", "runs", "days", "in_sample")} for m in models}
+        m: {k: [] for k in ("rank", *schema.BOARD_METRICS, "close_group", "runs", "days", "in_sample")} for m in models}
     cases, provisional, used, shared = [], [], [], []
     yard: dict[str, list[float | None]] = {"close_share": [], "mae": []}
     for lead in config.LEADS:
@@ -360,7 +360,7 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
             pm["activity"].append(rnd(act.get((m, lead)), dec["activity"]) if ml.runs else None)
             pm["large_err_share"].append(rnd(ml.large_err_share, dec["large_err_share"]))
             pm["close_share"].append(rnd(ml.close_share, dec["close_share"]))
-            pm["close_tie"].append(None if ml.close_tie is None else int(ml.close_tie))
+            pm["close_group"].append(ml.close_group)
             # demo: every model is scored on the common sample, so show that sample's run count, not
             # the model's own (review C5, review N5, 20 Dec 2026)
             pm["runs"].append(int(len(ml.dates) if demo and ml.n else ml.runs))

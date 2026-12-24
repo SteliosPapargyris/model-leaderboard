@@ -27,7 +27,7 @@ from mlb.score import rain as srain
 THRESHOLDS = tuple(float(t) for t in config.RAIN_THRESHOLDS_MM)
 RAIN_DECIMALS = schema.RAIN_DECIMALS
 RANK_METRIC = f"ets{config.RAIN_RANK_THRESHOLD_MM:g}"
-TIE_KEYS = tuple(f"{k}_tie" for k in schema.RAIN_TIES)
+GROUP_KEYS = tuple(f"{k}_group" for k in schema.RAIN_GROUPS)
 
 
 def rain_board_models(run_hour: int) -> list[str]:
@@ -112,19 +112,20 @@ def _plain(thr: float, s: Mapping[str, float]) -> dict[str, float | None]:
     return {k: v for k, v in out.items() if k in schema.RAIN_PLAIN}
 
 
-def ets_ties(daily: Mapping[str, Mapping[str, np.ndarray]], models: Sequence[str], key: Sequence[object]) -> dict[str, bool]:
-    """rank.plain_ties for rain: which models cannot be told apart from the first model of their group by ETS.
+def ets_groups(daily: Mapping[str, Mapping[str, np.ndarray]], models: Sequence[str], key: Sequence[object]) -> dict[str, int]:
+    """rank.plain_groups for rain: the models in groups that cannot be told apart by ETS, numbered from 1, best first.
     ``daily``: each model's daily counts at one threshold on the common sample. A model joins the group above it when
     the interval of their paired ETS difference includes zero, or when the days hold too few events for one."""
     score = {m: _ets({c: float(d[c].sum()) for c in srain.SUM_COLS}) for m, d in daily.items()}
     order = sorted((m for m in daily if score[m] is not None), key=lambda m: (-score[m], list(models).index(m)))
     if not order or np.count_nonzero(daily[order[0]]["n"] > 0) <= config.BOOTSTRAP.block_days:
         return {}
-    out, leader = {order[0]: False}, order[0]
+    out, leader = {order[0]: 1}, order[0]
     for m in order[1:]:
         lo, hi = srain.resampled_ets_diff(daily[m], daily[leader], key=(*key, "plain", m, leader))
-        out[m] = lo is None or hi is None or lo <= 0 <= hi
-        if not out[m]:
+        alike = lo is None or hi is None or lo <= 0 <= hi
+        out[m] = out[leader] + (0 if alike else 1)
+        if not alike:
             leader = m
     return out
 
@@ -143,7 +144,7 @@ def score_rain_lead(rows: pd.DataFrame, dates: Sequence[date], *, models: Sequen
     out: dict[str, dict[str, Any]] = {}
     for m in models:
         res: dict[str, Any] = {"runs": 0, "days": 0, "n": 0, "dates": [], "in_sample": False, "rank": None,
-                               **{k: None for k in (*RAIN_DECIMALS, *schema.RAIN_PLAIN, *TIE_KEYS)}}
+                               **{k: None for k in (*RAIN_DECIMALS, *schema.RAIN_PLAIN, *GROUP_KEYS)}}
         out[m] = res
         if m not in frames:
             continue
@@ -179,10 +180,10 @@ def score_rain_lead(rows: pd.DataFrame, dates: Sequence[date], *, models: Sequen
                 lead_cases = int(s["n"])
                 mean_obs = srain._f(s["sum_o"] / s["n"]) if s["n"] else None
     if ranked and common:
-        for k in schema.RAIN_TIES:
+        for k in schema.RAIN_GROUPS:
             daily = {m: frames[m].daily(float(k.removeprefix("ets")), common) for m in ranked}
-            for m, tie in ets_ties(daily, models, (*key, k)).items():
-                out[m][f"{k}_tie"] = tie
+            for m, group in ets_groups(daily, models, (*key, k)).items():
+                out[m][f"{k}_group"] = group
     if ranked_window and ranked and common:
         score = {m: out[m][RANK_METRIC] for m in ranked}
         scored = [m for m in ranked if score[m] is not None]
@@ -224,7 +225,7 @@ def build_rain_board(sums: pd.DataFrame, *, region: str, run_hour: int, window: 
     ranked_window = window.ranked and not demo
     by_lead = {int(k): g for k, g in s.groupby("lead_h")} if len(s) else {}
     per_model: dict[str, dict[str, list]] = {
-        m: {k: [] for k in ("rank", *RAIN_DECIMALS, *schema.RAIN_PLAIN, *TIE_KEYS, "runs", "days", "in_sample")} for m in models}
+        m: {k: [] for k in ("rank", *RAIN_DECIMALS, *schema.RAIN_PLAIN, *GROUP_KEYS, "runs", "days", "in_sample")} for m in models}
     cases, provisional, used, short, shared = [], [], [], set(), []
     events: dict[str, list[int]] = {f"{t:g}": [] for t in THRESHOLDS}
     mean_obs: list[float | None] = []
@@ -261,8 +262,8 @@ def build_rain_board(sums: pd.DataFrame, *, region: str, run_hour: int, window: 
                 if demo and k in ("ets_diff_lo", "ets_diff_hi"):
                     v = None
                 pm[k].append(rnd(v, nd))
-            for k in TIE_KEYS:
-                pm[k].append(None if ml[k] is None else int(ml[k]))
+            for k in GROUP_KEYS:
+                pm[k].append(ml[k])
             pm["runs"].append(int(len(ml["dates"]) if demo and ml["n"] else ml["runs"]))
             pm["days"].append(int(ml["days"]))
             pm["in_sample"].append(bool(ml["in_sample"] and ml["n"]))

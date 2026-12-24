@@ -519,7 +519,7 @@ class BoardModel(TypedDict):
     activity: list[float | None]  # median over stations of sd(f) / sd(o) (dossier 6.9)
     large_err_share: list[float | None]  # share of cases with |e| > large_error, 0..1
     close_share: NotRequired[list[float | None]]  # share of cases with |e| <= close, 0..1 (24 Dec 2026)
-    close_tie: NotRequired[list[int | None]]  # 1: by close_share, not told apart from its group's first (rank.plain_ties)
+    close_group: NotRequired[list[int | None]]  # models not told apart by close_share share a number, 1 best (rank.plain_groups)
     runs: list[int]               # runs of this model that entered each lead
     days: NotRequired[list[int]]  # own run dates with at least one station check, per lead (23 Dec 2026)
     in_sample: list[bool]         # scored on the lead's common sample (like-for-like group); False: own runs
@@ -616,7 +616,7 @@ _MANIFEST_KEYS = tuple(Manifest.__annotations__)
 _PARAM_OPTIONAL = ("kind", "leads", "thresholds_mm", "close")   # NotRequired is lost under postponed annotations
 _BOARD_OPTIONAL = ("notes", "demo", "runs_in_window", "lead_runs", "shared_days", "usual")
 _BOARD_KEYS = tuple(k for k in Board.__annotations__ if k not in _BOARD_OPTIONAL)
-_BOARD_MODEL_OPTIONAL = ("days", "close_share", "close_tie")
+_BOARD_MODEL_OPTIONAL = ("days", "close_share", "close_group")
 _BOARD_MODEL_KEYS = tuple(k for k in BoardModel.__annotations__ if k not in _BOARD_MODEL_OPTIONAL)
 _PER_LEAD_BOARD = ("cases", "runs_expected", "provisional_runs")
 _PER_LEAD_MODEL = ("rank", *(k for k in BOARD_METRICS if k not in _BOARD_MODEL_OPTIONAL), "runs", "in_sample")
@@ -674,9 +674,10 @@ RAIN_DECIMALS: Mapping[str, int] = {
     **{f"sedi{t:g}": 3 for t in config.RAIN_THRESHOLDS_MM},
     "ets_diff": 3, "ets_diff_lo": 3, "ets_diff_hi": 3, "mean_fc": 2}
 RAIN_PLAIN: Mapping[str, int] = {"caught1": 2, "caught10": 2, "false1": 2, "false10": 2}
-#: The "too close to call" flags of the simple view for rain, by the ETS that orders the models (rain_board.ets_ties).
-RAIN_TIES: tuple[str, ...] = ("ets1", "ets10")
-_RAIN_MODEL_OPTIONAL = ("days", *RAIN_PLAIN, *(f"{k}_tie" for k in RAIN_TIES))
+#: The groups of models the simple view shows no clear difference in, for rain by the ETS that orders the models
+#: (rain_board.ets_groups).
+RAIN_GROUPS: tuple[str, ...] = ("ets1", "ets10")
+_RAIN_MODEL_OPTIONAL = ("days", *RAIN_PLAIN, *(f"{k}_group" for k in RAIN_GROUPS))
 RAIN_QC_NAMES: tuple[str, ...] = ("gross", "inconsistent", "unsupported")
 _RAIN_BOARD_KEYS = ("schema_version", "param", "region", "run_hour", "window", "window_days", "ranked", "unit",
                     "rank_metric", "reference_model", "generated_at", "first_run", "last_run", "leads",

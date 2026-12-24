@@ -77,17 +77,17 @@ def _ranks(scores: dict[str, float | None]) -> dict[str, str | None]:
     return out
 
 
-def _near(rows: list[dict], key: str, flag: str) -> None:
-    """The "too close to call" flags of the simple view, 1 when at most 0.015 below the first of the group (fixture
-    rule only; the boards use rank.plain_ties)."""
+def _groups(rows: list[dict], key: str, out: str) -> None:
+    """The groups with no clear difference of the simple view: a model joins the group above it when at most 0.015
+    below its first (fixture rule only; the boards use rank.plain_groups)."""
     for row in rows:
-        row[flag] = [None] * len(row[key])
+        row[out] = [None] * len(row[key])
     for i in range(len(rows[0][key])):
-        lead = None
+        lead, group = None, 0
         for row in sorted((r for r in rows if r["in_sample"][i] and r[key][i] is not None), key=lambda r: -r[key][i]):
-            row[flag][i] = int(lead is not None and lead - row[key][i] <= 0.015)
-            if not row[flag][i]:
-                lead = row[key][i]
+            if lead is None or lead - row[key][i] > 0.015:
+                lead, group = row[key][i], group + 1
+            row[out][i] = group
 
 
 def _board(param: str, region: str, run_hour: int, window: config.WindowSpec) -> dict:
@@ -154,7 +154,7 @@ def _board(param: str, region: str, run_hour: int, window: config.WindowSpec) ->
             "runs": [int(r["runs"]) if r["avail"][i] else 0 for i in range(len(leads))],
             "in_sample": [bool(r["avail"][i] and (ranked or not window.ranked)) for i in range(len(leads))],
         })
-    _near(out_models, "close_share", "close_tie")
+    _groups(out_models, "close_share", "close_group")
     usual = rf * b * 0.95 * np.ones(len(x))   # the yardstick "without a forecast": flat, near the models' last days
     n_st = _REGION_STATIONS[region]
     cases = [int(n_st * runs_exp * (0.93 - 0.02 * xi)) for xi in x]
@@ -223,8 +223,8 @@ def _rain_board(region: str, run_hour: int, window: config.WindowSpec) -> dict:
         row["runs"] = [window.days if a else 0 for a in avail]
         row["in_sample"] = [bool(a) for a in avail]
         out_models.append(row)
-    for k in schema.RAIN_TIES:
-        _near([m for m in out_models if any(v is not None for v in m[k])], k, f"{k}_tie")
+    for k in schema.RAIN_GROUPS:
+        _groups([m for m in out_models if any(v is not None for v in m[k])], k, f"{k}_group")
     n_st = {"global": 2500, "europe": 900, "greece": 22}[region]
     cases = [int(n_st * window.days * 0.95) for _ in leads]
     return {

@@ -49,8 +49,8 @@ class ModelLead:
     bias: float | None = None
     large_err_share: float | None = None
     close_share: float | None = None
-    # by close_share: cannot be told apart from the first model of its group (plain_ties); None where not tested
-    close_tie: bool | None = None
+    # by close_share: the group of models it cannot be told apart from, 1 first (plain_groups); None where not tested
+    close_group: int | None = None
     skill_pct: float | None = None
     skill_lo: float | None = None
     skill_hi: float | None = None
@@ -170,25 +170,28 @@ def _dailies(rows: pd.DataFrame) -> dict[str, _Daily]:
     return out
 
 
-def plain_ties(counts: Mapping[str, np.ndarray], n: np.ndarray, models: Sequence[str],
-               key: Sequence[object]) -> dict[str, bool]:
-    """For the plain shares of the simple view (24 Dec 2026): which models cannot be told apart from the first model of
-    their group. ``counts``: each model's daily count (close forecasts, days called right), ``n`` the daily number it
-    is a share of, the same for every model. Sorted by the share, best first, a model joins the group above it when
-    the 95 % moving-block interval of its paired difference from that group's first model includes zero: the test of
-    the ranking (config.TIE_RULE), against the group's first model so that groups do not chain. Empty with
-    config.BOOTSTRAP.block_days days of cases or fewer, where every resample repeats the sample."""
+def plain_groups(counts: Mapping[str, np.ndarray], n: np.ndarray, models: Sequence[str],
+                 key: Sequence[object]) -> dict[str, int]:
+    """For the close share of the simple view (24 Dec 2026): the models in groups that cannot be told apart, numbered
+    from 1, the group of the highest share. ``counts``: each model's daily number of close forecasts, ``n`` the daily
+    number of forecasts, the same for every model. Sorted by the share, best first, a model joins the group above it
+    when the 95 % moving-block interval of its paired difference from that group's first model includes zero: the test
+    of the ranking (config.TIE_RULE), against the group's first model so that groups do not chain. Empty with
+    config.BOOTSTRAP.block_days days of cases or fewer, where every resample repeats the sample. Numbers, not a flag
+    per model: a board prints whole percents, and on 24 Dec 2026 in 1,038 of 2,054 rows of the live boards a model with
+    the flag shared its printed share with one without, so the page could not tell whose group it was in."""
     nd = np.asarray(n, dtype="float64")
     total = float(nd.sum())
     if not counts or total <= 0 or np.count_nonzero(nd > 0) <= config.BOOTSTRAP.block_days:
         return {}
     order = sorted(counts, key=lambda m: (-float(np.sum(counts[m])) / total, list(models).index(m)))
-    out = {order[0]: False}
+    out = {order[0]: 1}
     leader = order[0]
     for m in order[1:]:
         iv = bootstrap.paired_intervals((counts[m], counts[leader]), nd, "mae", key=(*key, "plain", m, leader))
-        out[m] = bootstrap.includes_zero(*iv["diff"])
-        if not out[m]:
+        alike = bootstrap.includes_zero(*iv["diff"])
+        out[m] = out[leader] + (0 if alike else 1)
+        if not alike:
             leader = m
     return out
 
@@ -262,9 +265,9 @@ def score_lead(rows: pd.DataFrame, dates: Sequence[date], *, models: Sequence[st
         for m, label in zip(order, competition_ranks(order, ties)):
             out[m].rank = label
     if ranked and common and all(out[m].close_share is not None for m in ranked):
-        near = plain_ties({m: frames[m].daily(common, "n_close") for m in ranked}, frames[ranked[0]].daily(common, "n"),
-                          models, (*key, "close"))
-        for m, tie in near.items():
-            out[m].close_tie = tie
+        near = plain_groups({m: frames[m].daily(common, "n_close") for m in ranked}, frames[ranked[0]].daily(common, "n"),
+                            models, (*key, "close"))
+        for m, group in near.items():
+            out[m].close_group = group
     shared_days = int(np.count_nonzero(frames[ranked[0]].daily(common, "n") > 0)) if ranked and common else 0
     return LeadResult(cases=cases, common_dates=common, models=out, shared_days=shared_days)

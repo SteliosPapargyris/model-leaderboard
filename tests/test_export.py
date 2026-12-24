@@ -117,11 +117,11 @@ def test_board_ranks_ties_and_below_the_line(site):
     j = board["leads"].index(186)
     assert by["icon"]["rmse"][j] is None and by["icon"]["rank"][j] is None and by["icon"]["runs"][j] == 0
     assert by["ifs025"]["rank"][j] is not None
-    # the close share and its "about the same" flags (24 Dec 2026): all alike here, 0.7, so the first model of the
-    # order leads and the rest cannot be told apart from it; none for the model below the line
+    # the close share and its groups (24 Dec 2026): all alike here, 0.7, so one group with no clear difference; no
+    # group for the model below the line
     assert {v["close_share"][i] for v in by.values()} == {0.7}
-    assert [v["close_tie"][i] for v in ranked.values()] == [0] + [1] * (len(ranked) - 1)
-    assert by["aigfs"]["close_tie"][i] is None and by["icon"]["close_tie"][j] is None and by["icon"]["close_share"][j] is None
+    assert {v["close_group"][i] for v in ranked.values()} == {1}
+    assert by["aigfs"]["close_group"][i] is None and by["icon"]["close_group"][j] is None and by["icon"]["close_share"][j] is None
     # homogenised case count: 30 runs x n 200
     assert board["cases"][i] == 30 * 200
     assert board["runs_expected"] == [30] * 40
