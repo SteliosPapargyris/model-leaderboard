@@ -519,7 +519,8 @@ class BoardModel(TypedDict):
     activity: list[float | None]  # median over stations of sd(f) / sd(o) (dossier 6.9)
     large_err_share: list[float | None]  # share of cases with |e| > large_error, 0..1
     close_share: NotRequired[list[float | None]]  # share of cases with |e| <= close, 0..1 (24 Dec 2026)
-    close_group: NotRequired[list[int | None]]  # models not told apart by close_share share a number, 1 best (rank.plain_groups)
+    close_group: NotRequired[list[int | None]]  # models not told apart by close_share share a number, 1 best (rank.plain_groups);
+    # None under config.GROUP_MIN_DAYS days
     runs: list[int]               # runs of this model that entered each lead
     days: NotRequired[list[int]]  # own run dates with at least one station check, per lead (23 Dec 2026)
     in_sample: list[bool]         # scored on the lead's common sample (like-for-like group); False: own runs

@@ -192,7 +192,10 @@ def test_plain_groups():
     # A less B is -2.3 or +4.3 over a 3-day block, so the interval holds zero: B goes with A. A less C is 4 every
     # day: C starts a group of its own, though B less C could be zero too (no chain). D goes with C.
     assert rank.plain_groups(close, n, list(close), ("x",)) == {"a": 1, "b": 1, "c": 2, "d": 2}
-    assert rank.plain_groups({k: v[:3] for k, v in close.items()}, n[:3], list(close), ("x",)) == {}   # 3 days or fewer
+    # under 10 days with cases no groups, as the interval of so few days sets equal models apart far too often
+    assert config.GROUP_MIN_DAYS == 10
+    assert rank.plain_groups({k: v[:9] for k, v in close.items()}, n[:9], list(close), ("x",)) == {}
+    assert rank.plain_groups(close, np.where(np.arange(10) == 4, 0.0, n), list(close), ("x",)) == {}   # one day without a case
     assert rank.plain_groups(close, np.zeros(10), list(close), ("x",)) == {} and rank.plain_groups({}, n, [], ("x",)) == {}
     # B at 78.6 on average and E at 78.5 every day both print 79 %: B goes with A, E starts the second group. A flag
     # per model could not say which of the two printed 79s stands in A's group; the numbers do.

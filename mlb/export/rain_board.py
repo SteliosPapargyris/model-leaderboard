@@ -118,7 +118,7 @@ def ets_groups(daily: Mapping[str, Mapping[str, np.ndarray]], models: Sequence[s
     the interval of their paired ETS difference includes zero, or when the days hold too few events for one."""
     score = {m: _ets({c: float(d[c].sum()) for c in srain.SUM_COLS}) for m, d in daily.items()}
     order = sorted((m for m in daily if score[m] is not None), key=lambda m: (-score[m], list(models).index(m)))
-    if not order or np.count_nonzero(daily[order[0]]["n"] > 0) <= config.BOOTSTRAP.block_days:
+    if not order or np.count_nonzero(daily[order[0]]["n"] > 0) < config.GROUP_MIN_DAYS:
         return {}
     out, leader = {order[0]: 1}, order[0]
     for m in order[1:]:

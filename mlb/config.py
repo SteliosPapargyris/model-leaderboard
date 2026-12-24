@@ -383,6 +383,12 @@ REFERENCE_MODEL = "ifs025"
 #: better than it is, and it needs reports from before our archive began.
 USUAL_MIN_SHARE = 0.6
 
+#: Days with station checks a lead time needs before the simple view puts models in groups and calls one closest (a
+#: proposal, 24 Dec 2026). On fewer days the interval of 3-day blocks is far too narrow: of six equal models, simulated
+#: with 60 checks a day, rank.plain_groups put one alone in front in 30 % of 600 cases with 5 days, 6 % with 10 and 1 %
+#: with 19 (35, 10 and 5 % where the days had a correlation of 0.3). site/simple.js holds the same number (MIN_DAYS).
+GROUP_MIN_DAYS = 10
+
 
 @dataclass(frozen=True)
 class BootstrapSpec:

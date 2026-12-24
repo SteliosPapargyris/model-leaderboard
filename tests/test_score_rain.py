@@ -170,10 +170,14 @@ def test_rain_score_end_to_end(scored):
     assert srain.rain_score_runs(now=NOW, data_dir=data_dir) == 0
 
 
-def test_rain_board_ranks_on_ets(scored):
+def test_rain_board_ranks_on_ets(scored, monkeypatch):
     data_dir, _ = scored
     sums = srain.read_rain_sums(RUNS[0].date(), RUNS[-1].date(), data_dir)
     w = config.WindowSpec("5d", 5, True, "5 days")
+    # 5 days are too few for the groups of the simple view (config.GROUP_MIN_DAYS); lowered here to test the groups
+    few = rain_board.build_rain_board(sums, region="global", run_hour=0, window=w, now=BOARD_NOW, generated_at="x")
+    assert {g for x in few["models"] for k in ("ets1_group", "ets10_group") for g in x[k]} == {None}
+    monkeypatch.setattr(config, "GROUP_MIN_DAYS", 5)
     b = rain_board.build_rain_board(sums, region="global", run_hour=0, window=w, now=BOARD_NOW, generated_at="x")
     schema.validate_rain_board(b)
     assert not b["demo"] and b["ranked"]
@@ -200,7 +204,7 @@ def test_rain_board_ranks_on_ets(scored):
     assert [m[k]["ets1_group"][i] for k in ("ifs025", "gfs025", "aifs_single", "icon")] == [1, 2, 3, None]
     assert [m[k]["ets10_group"][i] for k in ("ifs025", "gfs025", "aifs_single", "icon")] == [1, 2, 1, None]
     assert [m[k]["ets10"][i] for k in ("ifs025", "aifs_single")] == [1.0, 1.0]
-    # a 3-day sample is too short to tell models apart
+    # a 3-day sample is under the limit
     b3 = rain_board.build_rain_board(sums, region="global", run_hour=0, window=config.WindowSpec("3d", 3, True, "3 days"),
                                      now=BOARD_NOW, generated_at="x")
     assert b3["shared_days"][i] == 3 and {x["ets1_group"][i] for x in b3["models"]} == {None}

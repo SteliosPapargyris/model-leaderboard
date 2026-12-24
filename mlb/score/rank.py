@@ -176,13 +176,13 @@ def plain_groups(counts: Mapping[str, np.ndarray], n: np.ndarray, models: Sequen
     from 1, the group of the highest share. ``counts``: each model's daily number of close forecasts, ``n`` the daily
     number of forecasts, the same for every model. Sorted by the share, best first, a model joins the group above it
     when the 95 % moving-block interval of its paired difference from that group's first model includes zero: the test
-    of the ranking (config.TIE_RULE), against the group's first model so that groups do not chain. Empty with
-    config.BOOTSTRAP.block_days days of cases or fewer, where every resample repeats the sample. Numbers, not a flag
-    per model: a board prints whole percents, and on 24 Dec 2026 in 1,038 of 2,054 rows of the live boards a model with
-    the flag shared its printed share with one without, so the page could not tell whose group it was in."""
+    of the ranking (config.TIE_RULE), against the group's first model so that groups do not chain. Empty with cases on
+    fewer than config.GROUP_MIN_DAYS days. Numbers, not a flag per model: a board prints whole percents, and on 24 Dec
+    2026 in 870 of the 2,054 board leads with a test a model with the flag printed the same share as one without, so
+    the page could not tell whose group it was in."""
     nd = np.asarray(n, dtype="float64")
     total = float(nd.sum())
-    if not counts or total <= 0 or np.count_nonzero(nd > 0) <= config.BOOTSTRAP.block_days:
+    if not counts or total <= 0 or np.count_nonzero(nd > 0) < config.GROUP_MIN_DAYS:
         return {}
     order = sorted(counts, key=lambda m: (-float(np.sum(counts[m])) / total, list(models).index(m)))
     out = {order[0]: 1}
