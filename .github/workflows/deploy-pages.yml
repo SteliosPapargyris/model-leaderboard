@@ -41,7 +41,7 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
     steps:
       - name: Download the bundle and check its sha256
         # Inputs go through env, never straight into the script, so no input can inject shell code.
@@ -86,5 +86,18 @@ jobs:
 
       - name: Deploy to GitHub Pages
         id: deployment
+        # A failure here does not end the job: the next two steps try once more. Run 51477371895 (24 Dec 2026, 00:54Z)
+        # uploaded the artifact, and deploy-pages found 0 artifacts half a second later; the server's retry an hour
+        # later worked. If the second try fails too, the job fails as before.
+        continue-on-error: true
         # v5.0.1, pinned to its commit (tag read through the GitHub API on 20 Dec 2026).
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
+
+      - name: Wait before the second try
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+
+      - name: Deploy to GitHub Pages, second try
+        id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
