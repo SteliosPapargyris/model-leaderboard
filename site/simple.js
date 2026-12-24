@@ -479,7 +479,7 @@
       if (s.ids && !b.ranked) seen.push(v.days);
       if (s.ids && s.ids.length > 1) more = true;
       const name = w.menu || w.label;
-      const goal = () => X.hash({ p: w.p, run: runs[k], m: w.t ? 'ets' + w.t : 'rmse', lead: x ? b.leads[x[1]] : X.S.lead });
+      const goal = () => X.hash({ p: w.p, run: runOf(w), m: w.t ? 'ets' + w.t : 'rmse', lead: x ? b.leads[x[1]] : X.S.lead });
       const to = el('a', { href: goal(), text: name });
       to.addEventListener('click', (e) => { to.setAttribute('href', goal()); go = X.here(e); });
       return el('tr', {}, el('th', { scope: 'row' }, w === W ? el('b', { 'aria-current': 'true', text: name }) : to), s.ids

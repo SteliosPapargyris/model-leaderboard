@@ -2,7 +2,7 @@
 
 Layout of DATA/site_build after ``export`` then ``bundle``::
 
-    index.html  app.js  style.css  methodology.html   (copied from site/)
+    index.html  app.js  simple.js  style.css  methodology.html  favicon.svg   (copied from site/)
     data/manifest.json  data/boards/*.json  data/stations.*.json   (written by json_export.build_site)
 
 The page loads ``data/manifest.json`` by a relative path (site/app.js), so this folder can be served
