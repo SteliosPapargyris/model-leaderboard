@@ -183,13 +183,14 @@
       <tr><td>AIGFS</td><td>AI</td><td>NOAA NCEP</td><td>GFS, unconfirmed</td><td class="num">6 h</td><td class="num">384 h</td><td>T, wind, pressure, rain</td></tr>
       <tr><td>ICON</td><td>Physics-based</td><td>DWD</td><td>own</td><td class="num">6 h used</td><td class="num">180 h</td><td>T, Td, wind, pressure, rain</td></tr>
       <tr><td>AICON</td><td>AI</td><td>DWD</td><td>ICON, unconfirmed</td><td class="num">6 h used</td><td class="num">180 h</td><td>T, Td from humidity, wind, pressure, rain</td></tr>
-      <tr><td>GEM GDPS</td><td>Physics-based</td><td>ECCC</td><td>own</td><td class="num">6 h used</td><td class="num">240 h</td><td>T, Td, wind, pressure, rain</td></tr>
+      <tr><td>GEM GDPS</td><td>Physics-based, guided by the AI model GEML</td><td>ECCC</td><td>own</td><td class="num">6 h used</td><td class="num">240 h</td><td>T, Td, wind, pressure, rain</td></tr>
       <tr><td>GEML</td><td>AI</td><td>ECCC</td><td>GDPS, unconfirmed</td><td class="num">6 h</td><td class="num">240 h</td><td>T, wind, pressure</td></tr>
-      <tr><td>CIRA GraphCast GFS start</td><td>AI</td><td>CIRA and NOAA-GSL</td><td>GFS</td><td class="num">6 h</td><td class="num">240 h</td><td>T, wind, pressure, rain</td></tr>
+      <tr><td>CIRA GraphCast GFS start</td><td>AI</td><td>Google DeepMind's model, run by CIRA and NOAA-GSL</td><td>GFS</td><td class="num">6 h</td><td class="num">240 h</td><td>T, wind, pressure, rain</td></tr>
     </tbody>
   </table>
   </div>
   <p class="small">Only leads up to +240 h are scored. "6 h used": the model publishes finer steps; the boards use every 6th hour.</p>
+  <p>GEM GDPS is a hybrid. Since version 10.0.0 (26 May 2026, from the 12 UTC run) it computes the weather with physics, while its large-scale temperature and wind are steered toward the forecast of GEML, the AI model of the same service (<a href="https://eccc-msc.github.io/open-data/en/msc-data/nwp_gdps/changelog_gdps/">ECCC change log</a>, <a href="https://eccc-msc.github.io/open-data/en/msc-data/nwp_gdps/readme_gdps/">ECCC description</a>). All its scores here are from after that date.</p>
 
   <h2 id="breaks">Break log</h2>
   <p>Model changes that can shift scores. A board marks "new version" on a model when one of its breaks falls inside the window.</p>
@@ -201,6 +202,7 @@
       <tr><td>17 Dec 2025</td><td>AIGFS, AIGEFS, HGEFS v1.0</td></tr>
       <tr><td>2 Mar 2026</td><td>AICON operational</td></tr>
       <tr><td>12 May 2026</td><td>IFS 50r1 and AIFS v2, from 06 UTC</td></tr>
+      <tr><td>26 May 2026</td><td>GEM GDPS 10.0, guided by the AI model GEML, from 12 UTC</td></tr>
       <tr><td>27 Jul 2026</td><td>AIGFS v1.1, from 12 UTC</td></tr>
       <tr><td>6 Oct 2026</td><td>ICON-EU on grid #62</td></tr>
       <tr><td>20 Oct 2026</td><td>ECMWF 0.1&#176; open data</td></tr>
@@ -244,6 +246,7 @@
       <tr><td>1</td><td>23 December 2026: 24 h rain boards, scored on events of 1, 10 and 50 mm against SYNOP totals and ranked on ETS at 1 mm, as described under 24 h rain.</td></tr>
       <tr><td>1</td><td>23 December 2026: two more rain checks after looking at the first scored cases. A total of 999.9 mm, which two Danish stations sent on dry days, is a code value. A 24 h total may not be smaller than the station's own shorter totals inside it: Tivat sent 0.0 mm for two days on which its own 6 h and 12 h totals held 17 mm. Days with totals from only a few stations, from before our archive began, are left out; they had counted as full runs. A total of 100 mm or more is judged once, against the newest forecasts for its day, and no longer in each run on its own: Ponza's 258 mm had been kept in some runs and left out in others. All rain runs were scored again.</td></tr>
       <tr><td>1</td><td>23 December 2026: availability is judged per report type, only at the times our archive holds it. Before, SYNOP stations were judged on days before our SYNOP archive began and most failed; the past 31 days were scored again.</td></tr>
+      <tr><td>1</td><td>24 December 2026: GEM GDPS was labelled physics-based only. It has been guided by the AI model GEML since 26 May 2026, so the label and the break log now say so. No score changes.</td></tr>
     </tbody>
   </table>
 </main>

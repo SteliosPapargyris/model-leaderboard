@@ -7,7 +7,7 @@ first, the manifest last, each atomically; board files referenced by neither the
 manifest are then removed.
 
 Sources of the numbers:
-- rmse, mae, bias, large_err_share, skill and ranks: DAILY_SUMS through mlb.score.rank.
+- rmse, mae, bias, large_err_share, close_share, skill and ranks: DAILY_SUMS through mlb.score.rank.
 - activity (median over stations of sd(f) / sd(o), 6.9) and qc_rejected: PAIRS, read with DuckDB,
   because neither can come from daily sums (scaffold note). Activity uses the homogenised cases of
   every run in the lead's window.
@@ -35,8 +35,9 @@ log = logging.getLogger("mlb.export")
 
 #: Lead of the default view (proposal: day 3, one of config.HEADLINE_LEADS, as in MANIFEST_EXAMPLE).
 DEFAULT_LEAD_H = 72
-#: Per-board size target from dossier 8.4 (22.4 KB budget; 25 KB task target).
-BOARD_SIZE_TARGET = 25_000
+#: Per-board size target: 22.4 KB in dossier 8.4, 25 KB at first; 30 KB since 24 Dec 2026, as the live 30-day boards had
+#: reached 25.9 KB (day counts, 23 Dec) and the close share adds 1.8 KB. The web server sends them compressed.
+BOARD_SIZE_TARGET = 30_000
 
 _CLAIMS = re.compile(r"\s*\[[a-z]+-\d+(?:,\s*[a-z]+-\d+)*\]")
 
@@ -243,6 +244,17 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
 # --------------------------------------------------------------------------------------------------
 
 
+def no_change_scores(rows: pd.DataFrame, dates: Sequence[date], cases: int) -> tuple[float | None, float | None]:
+    """Close share and mean absolute error of the yardstick config.NO_CHANGE on the run dates ``dates`` that the models
+    above the line share; (None, None) where its station checks are under config.NO_CHANGE_MIN_SHARE of theirs
+    (``cases``). ``rows``: its DAILY_SUMS rows of one board and lead."""
+    r = rows.loc[rows["date"].isin(set(dates))] if len(rows) else rows
+    n = int(r["n"].astype("int64").sum()) if len(r) else 0
+    if not n or n < config.NO_CHANGE_MIN_SHARE * cases:
+        return None, None
+    return float(r["n_close"].astype("float64").sum()) / n, float(r["sum_abs_e"].astype("float64").sum()) / n
+
+
 def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, window: config.WindowSpec,
                 now: datetime, generated_at: str, activity: pd.DataFrame | None = None,
                 qc_rejected: Mapping[str, int] | None = None) -> schema.Board:
@@ -252,6 +264,10 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
     models = board_models(param, run_hour)
     s = sums.loc[(sums["variable"] == param) & (sums["region"] == region) &
                  (sums["run_hour"].astype(int) == run_hour)] if len(sums) else sums
+    # the yardstick's rows apart, so nothing below counts it as a model
+    same = s.loc[s["model"] == config.NO_CHANGE] if len(s) else s
+    s = s.loc[s["model"] != config.NO_CHANGE] if len(s) else s
+    same_by_lead = {int(k): g for k, g in same.groupby("lead_h")} if len(same) else {}
     dates_by_lead = window_dates(run_hour, window.days, now)
     runs_in = runs_in_window(s, dates_by_lead)
     eligible = rank.eligible_models(s, dates_by_lead, models, run_hour)
@@ -277,8 +293,9 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
     by_lead = {int(k): g for k, g in s.groupby("lead_h")} if len(s) else {}
     dec = schema.JSON_DECIMALS
     per_model: dict[str, dict[str, list]] = {
-        m: {k: [] for k in ("rank", *schema.BOARD_METRICS, "runs", "days", "in_sample")} for m in models}
+        m: {k: [] for k in ("rank", *schema.BOARD_METRICS, "close_tie", "runs", "days", "in_sample")} for m in models}
     cases, provisional, used, shared = [], [], [], []
+    yard: dict[str, list[float | None]] = {"close_share": [], "mae": []}
     for lead in config.LEADS:
         dates = dates_by_lead[lead]
         rows = by_lead.get(lead, s.iloc[0:0] if len(s) else s)
@@ -291,6 +308,8 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
                               key=(param, region, run_hour, window.id, lead))
         cases.append(res.cases)
         shared.append(res.shared_days)
+        for k, v in zip(yard, no_change_scores(same_by_lead.get(lead, same.iloc[0:0]), res.common_dates, res.cases)):
+            yard[k].append(rnd(v, dec[k]))
         provisional.append(sum(1 for d in dates if aggregate.is_provisional(d, run_hour, lead, now)))
         for m in models:
             ml = res.models[m]
@@ -306,6 +325,8 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
             pm["skill_hi"].append(None if demo else rnd(ml.skill_hi, dec["skill_hi"]))
             pm["activity"].append(rnd(act.get((m, lead)), dec["activity"]) if ml.runs else None)
             pm["large_err_share"].append(rnd(ml.large_err_share, dec["large_err_share"]))
+            pm["close_share"].append(rnd(ml.close_share, dec["close_share"]))
+            pm["close_tie"].append(None if ml.close_tie is None else int(ml.close_tie))
             # demo: every model is scored on the common sample, so show that sample's run count, not
             # the model's own (review C5, review N5, 20 Dec 2026)
             pm["runs"].append(int(len(ml.dates) if demo and ml.n else ml.runs))
@@ -332,6 +353,7 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
         # the days the models above the line share at each lead, counted as days with station checks; "runs"
         # gives each model's own count on full boards (23 Dec 2026: the page showed 7/7 for a score from 6 days)
         "shared_days": shared,
+        "no_change": yard,
     }
     # runs_in_window also with the preview rule off: the page caps day counts by it (fix check, 23 Dec 2026)
     board["runs_in_window"] = runs_in
@@ -380,7 +402,7 @@ def runs_in_window(sums: pd.DataFrame, dates_by_lead: Mapping[int, Sequence[date
 def manifest_params() -> list[schema.ManifestParam]:
     out: list[schema.ManifestParam] = [
         {"id": p.id, "label": p.label, "unit": p.error_unit, "value_unit": p.value_unit,
-         "rank_metric": p.rank_metric, "shown": list(p.shown), "large_error": p.large_error,
+         "rank_metric": p.rank_metric, "shown": list(p.shown), "large_error": p.large_error, "close": p.close,
          "models": list(config.models_for_param(p.id))} for p in config.PARAMS.values()]
     if config.RAIN_BOARDS:
         from mlb.export import rain_board
@@ -422,7 +444,7 @@ def _rain_boards(out: Path, *, now: datetime, generated_at: str,
 def manifest_models() -> list[schema.ManifestModel]:
     out: list[schema.ManifestModel] = []
     for m in config.MODELS.values():
-        out.append({"id": m.id, "name": m.name, "kind": m.kind, "producer": m.producer, "ic_tag": m.ic_tag,
+        out.append({"id": m.id, "name": m.name, "kind": m.kind, "kind_note": m.kind_note, "producer": m.producer, "ic_tag": m.ic_tag,
                     "ic_verified": m.ic_verified, "version": m.version, "step_h": m.step_h,
                     "max_lead_h": {f"{h:02d}": int(m.max_lead_h[h]) for h in m.scored_cycles()},
                     "params": list(m.variables), "credit": public_text(m.credit),

@@ -47,7 +47,8 @@ def synthetic_sums(now: datetime, *, days: int = 45, n: int = 200, skip: dict[st
                                          "sum_e2": mse * nn, "sum_abs_e": 0.8 * math.sqrt(mse) * nn,
                                          "sum_f": 10.0 * nn, "sum_f2": 110.0 * nn, "sum_o": 10.0 * nn,
                                          "sum_o2": 110.0 * nn, "sum_fo": 100.0 * nn,
-                                         "n_large_err": None if large is None else int(0.01 * nn)})
+                                         "n_large_err": None if large is None else int(0.01 * nn),
+                                         "n_close": int(0.7 * nn)})
     return pd.DataFrame(rows)
 
 
@@ -116,10 +117,30 @@ def test_board_ranks_ties_and_below_the_line(site):
     j = board["leads"].index(186)
     assert by["icon"]["rmse"][j] is None and by["icon"]["rank"][j] is None and by["icon"]["runs"][j] == 0
     assert by["ifs025"]["rank"][j] is not None
+    # the close share and its "about the same" flags (24 Dec 2026): all alike here, 0.7, so the first model of the
+    # order leads and the rest cannot be told apart from it; none for the model below the line
+    assert {v["close_share"][i] for v in by.values()} == {0.7}
+    assert [v["close_tie"][i] for v in ranked.values()] == [0] + [1] * (len(ranked) - 1)
+    assert by["aigfs"]["close_tie"][i] is None and by["icon"]["close_tie"][j] is None and by["icon"]["close_share"][j] is None
     # homogenised case count: 30 runs x n 200
     assert board["cases"][i] == 30 * 200
     assert board["runs_expected"] == [30] * 40
     assert entry["last_run"] == board["last_run"]
+
+
+def test_the_yardstick_is_not_a_model():
+    """The rows of config.NO_CHANGE give a board its yardstick and change nothing else (24 Dec 2026)."""
+    sums = synthetic_sums(NOW)
+    ref = sums.loc[sums["model"] == "ifs025"]
+    yard = ref.assign(model=config.NO_CHANGE, n_close=(0.3 * ref["n"]).astype(int), sum_abs_e=4.0 * ref["n"], date=ref["date"])
+    kw = dict(param="t2m", region="global", run_hour=0, window=config.WINDOWS[0], now=NOW, generated_at="x")
+    a = json_export.build_board(sums, **kw)
+    b = json_export.build_board(pd.concat([sums, yard], ignore_index=True), **kw)
+    schema.validate_board(b)
+    assert set(a["no_change"]["close_share"]) == {None}
+    i = b["leads"].index(72)
+    assert (b["no_change"]["close_share"][i], b["no_change"]["mae"][i]) == (0.3, 4.0)
+    assert {k: v for k, v in a.items() if k != "no_change"} == {k: v for k, v in b.items() if k != "no_change"}
 
 
 def test_window_dates_and_provisional(site):

@@ -25,7 +25,7 @@ import pandas as pd
 from mlb import config
 from mlb.score import bootstrap, metrics
 
-SUMS = ("n", "sum_e", "sum_e2", "sum_abs_e", "n_large_err")
+SUMS = ("n", "sum_e", "sum_e2", "sum_abs_e", "n_large_err", "n_close")
 
 #: Which model a model is tested against for a tie. "above" (default) is the rule as written in the
 #: dossier 6.8 and config.TIE_RULE: the model ranked directly above; ties can then chain down a long
@@ -48,6 +48,9 @@ class ModelLead:
     mae: float | None = None
     bias: float | None = None
     large_err_share: float | None = None
+    close_share: float | None = None
+    # by close_share: cannot be told apart from the first model of its group (plain_ties); None where not tested
+    close_tie: bool | None = None
     skill_pct: float | None = None
     skill_lo: float | None = None
     skill_hi: float | None = None
@@ -158,11 +161,35 @@ def _dailies(rows: pd.DataFrame) -> dict[str, _Daily]:
         return {}
     model = rows["model"].to_numpy(dtype=object)
     dates = rows["date"].to_numpy(dtype=object)
-    cols = {c: rows[c].to_numpy(dtype="float64", na_value=np.nan) for c in SUMS}
+    # n_close is missing (NaN) in rows written before 24 Dec 2026; a sum over them is NaN, so no share is given
+    cols = {c: rows[c].to_numpy(dtype="float64", na_value=np.nan) if c in rows else np.full(len(rows), np.nan) for c in SUMS}
     out = {}
     for m in dict.fromkeys(model):
         i = np.flatnonzero(model == m)
         out[m] = _Daily([dates[k] for k in i], {c: v[i] for c, v in cols.items()})
+    return out
+
+
+def plain_ties(counts: Mapping[str, np.ndarray], n: np.ndarray, models: Sequence[str],
+               key: Sequence[object]) -> dict[str, bool]:
+    """For the plain shares of the simple view (24 Dec 2026): which models cannot be told apart from the first model of
+    their group. ``counts``: each model's daily count (close forecasts, days called right), ``n`` the daily number it
+    is a share of, the same for every model. Sorted by the share, best first, a model joins the group above it when
+    the 95 % moving-block interval of its paired difference from that group's first model includes zero: the test of
+    the ranking (config.TIE_RULE), against the group's first model so that groups do not chain. Empty with
+    config.BOOTSTRAP.block_days days of cases or fewer, where every resample repeats the sample."""
+    nd = np.asarray(n, dtype="float64")
+    total = float(nd.sum())
+    if not counts or total <= 0 or np.count_nonzero(nd > 0) <= config.BOOTSTRAP.block_days:
+        return {}
+    order = sorted(counts, key=lambda m: (-float(np.sum(counts[m])) / total, list(models).index(m)))
+    out = {order[0]: False}
+    leader = order[0]
+    for m in order[1:]:
+        iv = bootstrap.paired_intervals((counts[m], counts[leader]), nd, "mae", key=(*key, "plain", m, leader))
+        out[m] = bootstrap.includes_zero(*iv["diff"])
+        if not out[m]:
+            leader = m
     return out
 
 
@@ -194,8 +221,8 @@ def score_lead(rows: pd.DataFrame, dates: Sequence[date], *, models: Sequence[st
         res.days = int(np.count_nonzero(frames[m].daily(own, "n") > 0)) if own else 0
         res.in_sample = bool(m in ranked and common)
         summary = metrics.summarise(s, has_large=has_large)
-        res.rmse, res.mae, res.bias, res.large_err_share = (
-            summary["rmse"], summary["mae"], summary["bias"], summary["large_err_share"])
+        res.rmse, res.mae, res.bias, res.large_err_share, res.close_share = (
+            summary["rmse"], summary["mae"], summary["bias"], summary["large_err_share"], summary["close_share"])
         if m == reference or reference not in frames:
             continue
         paired = sorted(set(use) & set(frames[reference].dates))
@@ -234,5 +261,10 @@ def score_lead(rows: pd.DataFrame, dates: Sequence[date], *, models: Sequence[st
                 leader = m
         for m, label in zip(order, competition_ranks(order, ties)):
             out[m].rank = label
+    if ranked and common and all(out[m].close_share is not None for m in ranked):
+        near = plain_ties({m: frames[m].daily(common, "n_close") for m in ranked}, frames[ranked[0]].daily(common, "n"),
+                          models, (*key, "close"))
+        for m, tie in near.items():
+            out[m].close_tie = tie
     shared_days = int(np.count_nonzero(frames[ranked[0]].daily(common, "n") > 0)) if ranked and common else 0
     return LeadResult(cases=cases, common_dates=common, models=out, shared_days=shared_days)

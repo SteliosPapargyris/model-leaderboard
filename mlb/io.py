@@ -188,7 +188,17 @@ def read_frame(path: Path, sch: pa.Schema | None = None, *, columns: Sequence[st
             raise FileNotFoundError(path)
         frame = schema.empty_frame(sch)
         return frame[list(columns)] if columns is not None else frame
-    return pq.read_table(path, columns=list(columns) if columns is not None else None, filters=filters).to_pandas()
+    table = pq.read_table(path, columns=list(columns) if columns is not None else None, filters=filters)
+    return (_with_new_columns(table, sch) if sch is not None and columns is None else table).to_pandas()
+
+
+def _with_new_columns(table: pa.Table, sch: pa.Schema) -> pa.Table:
+    """``table`` with the nullable columns of ``sch`` it lacks, all null: a file written before a column was added
+    (DAILY_SUMS.n_close, 24 Dec 2026) reads and merges like the others."""
+    for f in sch:
+        if f.nullable and f.name not in table.column_names:
+            table = table.append_column(f, pa.nulls(table.num_rows, f.type))
+    return table
 
 
 def merge_frame(path: Path, df: pd.DataFrame, sch: pa.Schema, *, replace_on: Sequence[str] | None = None) -> Path:
@@ -229,7 +239,7 @@ def _merge_arrow(path: Path, new: pd.DataFrame, sch: pa.Schema, replace_on: list
     new = new.drop_duplicates(subset=key, keep="last")
     new_t = schema.to_table(new, sch)
     str_cols = [f.name for f in sch if pa.types.is_string(f.type) or pa.types.is_large_string(f.type)]
-    old = pq.read_table(path, read_dictionary=str_cols)
+    old = _with_new_columns(pq.read_table(path, read_dictionary=str_cols), sch).select(sch.names)
     if old.num_rows and new_t.num_rows:
         parts = new[replace_on].drop_duplicates()
         hit = None

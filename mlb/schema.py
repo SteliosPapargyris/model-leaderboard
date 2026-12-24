@@ -194,7 +194,8 @@ DAILY_SUMS = pa.schema([
     _f("date", pa.date32(), False,
        "Run date: the UTC calendar date of run_init. Windows count run dates (dossier 6.6)."),
     _f("run_hour", pa.int8(), False, "Hour of run_init.", lo=0, hi=23),
-    _f("model", pa.string(), False, "Model id.", allowed=_MODELS),
+    _f("model", pa.string(), False, "Model id, or config.NO_CHANGE for the yardstick \"no change\".",
+       allowed=(*_MODELS, config.NO_CHANGE)),
     _f("variable", pa.string(), False, "Board parameter id.", allowed=_PARAMS),
     _f("region", pa.string(), False, "Region id from config.REGIONS.", allowed=_REGIONS),
     _f("lead_h", pa.int16(), False, "Lead time, hours.", lo=0, hi=400),
@@ -211,6 +212,8 @@ DAILY_SUMS = pa.schema([
     _f("sum_fo", pa.float64(), False, "Sum of f times o."),
     _f("n_large_err", pa.int32(), True,
        "Cases with |e| > config.PARAMS[variable].large_error; null when that threshold is None."),
+    _f("n_close", pa.int32(), True,
+       "Cases with |e| <= config.PARAMS[variable].close; null in rows scored before 24 Dec 2026."),
 ], metadata={"name": "daily_sums", "key": "date,run_hour,model,variable,region,lead_h",
              "version": str(SCHEMA_VERSION)})
 
@@ -401,7 +404,7 @@ DIGEST_CHARS = 10
 #: Decimal places of each per-lead number in a board file (proposal; keeps a board near 22 KB, 8.4).
 JSON_DECIMALS: Mapping[str, int] = {
     "rmse": 3, "mae": 3, "bias": 3, "skill_pct": 1, "skill_lo": 1, "skill_hi": 1,
-    "activity": 2, "large_err_share": 3}
+    "activity": 2, "large_err_share": 3, "close_share": 2}
 #: Per-lead number lists in a BoardModel, in this order.
 BOARD_METRICS: tuple[str, ...] = tuple(JSON_DECIMALS)
 
@@ -414,6 +417,7 @@ class ManifestParam(TypedDict):
     rank_metric: str              # "rmse" (D2)
     shown: list[str]              # extra columns: "bias", "mae", "activity", "large_err_share"
     large_error: float | None     # threshold of the large-error share, in ``unit``
+    close: NotRequired[float]     # tolerance of the close share, in ``unit`` (24 Dec 2026)
     models: list[str]             # model ids on this board (config.models_for_param)
     kind: NotRequired[str]        # "rain" for the 24 h precipitation boards (RainBoard); absent otherwise
     leads: NotRequired[dict[str, list[int]]]  # rain: window-end leads per run hour, {"00": [30, ...]}
@@ -437,6 +441,7 @@ class ManifestModel(TypedDict):
     id: str
     name: str                     # display name, no brackets
     kind: str                     # "AI" or "NWP"
+    kind_note: NotRequired[str]   # words beside the kind, "guided by AI" for GEM GDPS; "" for the rest (24 Dec 2026)
     producer: str
     ic_tag: str                   # "IFS", "GFS", "GDPS", "ICON" or "own"
     ic_verified: bool             # False: show the tag as unconfirmed
@@ -514,6 +519,8 @@ class BoardModel(TypedDict):
     skill_hi: list[float | None]
     activity: list[float | None]  # median over stations of sd(f) / sd(o) (dossier 6.9)
     large_err_share: list[float | None]  # share of cases with |e| > large_error, 0..1
+    close_share: NotRequired[list[float | None]]  # share of cases with |e| <= close, 0..1 (24 Dec 2026)
+    close_tie: NotRequired[list[int | None]]  # 1: by close_share, not told apart from its group's first (rank.plain_ties)
     runs: list[int]               # runs of this model that entered each lead
     days: NotRequired[list[int]]  # own run dates with at least one station check, per lead (23 Dec 2026)
     in_sample: list[bool]         # scored on the lead's common sample (like-for-like group); False: own runs
@@ -543,6 +550,7 @@ class Board(TypedDict):
     demo: NotRequired[bool]       # True while the window holds fewer runs than window_days: never ranked
     runs_in_window: NotRequired[int]  # distinct run dates with any scored case in the window, any lead
     lead_runs: NotRequired[list[list[str]]]  # per lead: [oldest, newest] run date of that lead's window
+    no_change: NotRequired[dict[str, list[float | None]]]  # the yardstick config.NO_CHANGE: close_share and mae per lead
     shared_days: NotRequired[list[int]]  # per lead: days with station checks the models above the line share
 
 
@@ -606,13 +614,13 @@ MANIFEST_EXAMPLE: Manifest = {
 }
 
 _MANIFEST_KEYS = tuple(Manifest.__annotations__)
-_PARAM_OPTIONAL = ("kind", "leads", "thresholds_mm")   # NotRequired is lost under postponed annotations
-_BOARD_OPTIONAL = ("notes", "demo", "runs_in_window", "lead_runs", "shared_days")
+_PARAM_OPTIONAL = ("kind", "leads", "thresholds_mm", "close")   # NotRequired is lost under postponed annotations
+_BOARD_OPTIONAL = ("notes", "demo", "runs_in_window", "lead_runs", "shared_days", "no_change")
 _BOARD_KEYS = tuple(k for k in Board.__annotations__ if k not in _BOARD_OPTIONAL)
-_BOARD_MODEL_OPTIONAL = ("days",)
+_BOARD_MODEL_OPTIONAL = ("days", "close_share", "close_tie")
 _BOARD_MODEL_KEYS = tuple(k for k in BoardModel.__annotations__ if k not in _BOARD_MODEL_OPTIONAL)
 _PER_LEAD_BOARD = ("cases", "runs_expected", "provisional_runs")
-_PER_LEAD_MODEL = ("rank", *BOARD_METRICS, "runs", "in_sample")
+_PER_LEAD_MODEL = ("rank", *(k for k in BOARD_METRICS if k not in _BOARD_MODEL_OPTIONAL), "runs", "in_sample")
 
 
 def _need_keys(obj: Mapping[str, Any], keys: Iterable[str], where: str) -> None:
@@ -639,6 +647,9 @@ def validate_board(board: Mapping[str, Any], *, leads: Iterable[int] | None = tu
             raise SchemaError("board.lead_runs: one [oldest, newest] run date per lead")
     if "shared_days" in board and len(board["shared_days"]) != n:
         raise SchemaError(f"board.shared_days: {len(board['shared_days'])} entries for {n} leads")
+    for key, vals in board.get("no_change", {}).items():
+        if key not in ("close_share", "mae") or len(vals) != n:
+            raise SchemaError(f"board.no_change.{key}: unknown, or {len(vals)} entries for {n} leads")
     if board["param"] not in config.PARAMS or board["region"] not in config.REGIONS:
         raise SchemaError("board: unknown param or region")
     for m in board["models"]:
@@ -655,11 +666,18 @@ def validate_board(board: Mapping[str, Any], *, leads: Iterable[int] | None = tu
 
 #: Per-lead numbers of a model on a rain board (mlb.export.rain_board), with their decimals: ETS, frequency bias
 #: and SEDI at each threshold of config.RAIN_THRESHOLDS_MM, the ETS difference from the reference with its
-#: interval, and the mean forecast 24 h total in mm.
+#: interval, and the mean forecast 24 h total in mm. RAIN_PLAIN (24 Dec 2026, the simple view of the page): at
+#: 1 and 10 mm, the share of observed events that were forecast (caught, the hit rate) and of forecast events that
+#: did not come (false, the false-alarm ratio). Always shown as a pair: a model that forecasts rain every day catches
+#: all of it. The share of days called right is left out, because dry days alone make it high.
 RAIN_DECIMALS: Mapping[str, int] = {
     **{f"ets{t:g}": 3 for t in config.RAIN_THRESHOLDS_MM}, **{f"fbi{t:g}": 2 for t in config.RAIN_THRESHOLDS_MM},
     **{f"sedi{t:g}": 3 for t in config.RAIN_THRESHOLDS_MM},
     "ets_diff": 3, "ets_diff_lo": 3, "ets_diff_hi": 3, "mean_fc": 2}
+RAIN_PLAIN: Mapping[str, int] = {"caught1": 2, "caught10": 2, "false1": 2, "false10": 2}
+#: The "too close to call" flags of the simple view for rain, by the ETS that orders the models (rain_board.ets_ties).
+RAIN_TIES: tuple[str, ...] = ("ets1", "ets10")
+_RAIN_MODEL_OPTIONAL = ("days", *RAIN_PLAIN, *(f"{k}_tie" for k in RAIN_TIES))
 RAIN_QC_NAMES: tuple[str, ...] = ("gross", "inconsistent", "unsupported")
 _RAIN_BOARD_KEYS = ("schema_version", "param", "region", "run_hour", "window", "window_days", "ranked", "unit",
                     "rank_metric", "reference_model", "generated_at", "first_run", "last_run", "leads",
@@ -691,7 +709,7 @@ def validate_rain_board(board: Mapping[str, Any]) -> None:
         _need_keys(m, ("model", "ranked", "version_break", *_RAIN_PER_LEAD_MODEL), f"rain board.models[{m.get('model')}]")
         if m["model"] not in config.RAIN_MODEL_IDS:
             raise SchemaError(f"rain board: model {m['model']!r} has no rain")
-        for key in (*_RAIN_PER_LEAD_MODEL, *(k for k in _BOARD_MODEL_OPTIONAL if k in m)):
+        for key in (*_RAIN_PER_LEAD_MODEL, *(k for k in _RAIN_MODEL_OPTIONAL if k in m)):
             if len(m[key]) != n:
                 raise SchemaError(f"rain board.models[{m['model']}].{key}: {len(m[key])} entries for {n} leads")
         for r in m["rank"]:
@@ -711,6 +729,6 @@ def validate_manifest(manifest: Mapping[str, Any]) -> None:
         if not b["file"].startswith("boards/") or not b["file"].endswith(".json"):
             raise SchemaError(f"manifest.boards[]: bad file name {b['file']!r}")
     for m in manifest["models"]:
-        _need_keys(m, ManifestModel.__annotations__, "manifest.models[]")
+        _need_keys(m, (k for k in ManifestModel.__annotations__ if k != "kind_note"), "manifest.models[]")
     for p in manifest["params"]:
         _need_keys(p, [k for k in ManifestParam.__annotations__ if k not in _PARAM_OPTIONAL], "manifest.params[]")

@@ -221,6 +221,8 @@ class ParamSpec:
     scores. ``gross_limit`` is the gross-departure limit from the multi-model median (QC step 4),
     in ``gross_limit_unit``; None means range checks only. ``large_error`` is the threshold of the
     large-error share |f - o| > threshold, in ``error_unit``; None means the share is not shown.
+    ``close`` is the tolerance of the close share |f - o| <= close, in ``error_unit`` (the simple view
+    of the page, 24 Dec 2026).
     """
 
     id: str
@@ -233,6 +235,7 @@ class ParamSpec:
     gross_limit_unit: str | None
     lapse_rate_k_per_m: float | None
     large_error: float | None
+    close: float
     phase: int
     claims: tuple[str, ...]
 
@@ -245,25 +248,26 @@ PARAMS: Mapping[str, ParamSpec] = MappingProxyType({
         rank_metric=RANK_METRIC, shown=("bias", "mae", "activity", "large_err_share"),
         gross_limit=25.0, gross_limit_unit="K",
         lapse_rate_k_per_m=LAPSE_RATES["t2m"] if HEIGHT_CORRECTION else None,
-        large_error=5.0, phase=1, claims=("method-2", "method-5", "method-7", "method-29")),
+        large_error=5.0, close=2.0, phase=1, claims=("method-2", "method-5", "method-7", "method-29")),
     "td2m": ParamSpec(
         id="td2m", label="2 m dewpoint", value_unit="degC", error_unit="K",
         rank_metric=RANK_METRIC, shown=("bias", "mae", "activity"),
         # WMO gives the dewpoint gross check as 20 g/kg of specific humidity [method-5].
         gross_limit=20.0, gross_limit_unit="g/kg",
         lapse_rate_k_per_m=LAPSE_RATES["td2m"] if HEIGHT_CORRECTION else None,
-        large_error=None, phase=1, claims=("method-2", "method-5", "method-7")),
+        large_error=None, close=2.0, phase=1, claims=("method-2", "method-5", "method-7")),
     "wspd10": ParamSpec(
         id="wspd10", label="10 m wind speed", value_unit="m/s", error_unit="m/s",
         rank_metric=RANK_METRIC, shown=("bias", "mae", "activity", "large_err_share"),
         gross_limit=15.0, gross_limit_unit="m/s", lapse_rate_k_per_m=None,
-        large_error=4.0, phase=1, claims=("method-5", "method-7", "method-29")),
+        # 5 knots is 2.57 m/s; errors are on a 0.1 m/s grid, so at most 2.5 m/s is at most 5 knots
+        large_error=4.0, close=2.5, phase=1, claims=("method-5", "method-7", "method-29")),
     "mslp": ParamSpec(
         id="mslp", label="Mean sea level pressure", value_unit="hPa", error_unit="hPa",
         rank_metric=RANK_METRIC, shown=("bias", "mae", "activity", "large_err_share"),
         # "range checks only; a high-station cut-off has no source" (dossier 6.2).
         gross_limit=None, gross_limit_unit=None, lapse_rate_k_per_m=None,
-        large_error=5.0, phase=1, claims=("method-7", "method-29")),
+        large_error=5.0, close=2.0, phase=1, claims=("method-7", "method-29")),
 })
 PARAM_IDS: tuple[str, ...] = tuple(PARAMS)
 
@@ -371,6 +375,13 @@ STATION_PRESSURE_RANGE_HPA: tuple[float, float] = (300.0, 1100.0)
 #: D6: reference model for skill scores and paired-difference intervals.
 REFERENCE_MODEL = "ifs025"
 
+#: The yardstick of the simple view (24 Dec 2026): the forecast "no change", which gives each station's own report at the
+#: start of the run as the forecast for every lead time. Its sums sit in DAILY_SUMS under this id; it is on no list of
+#: models. A board gives it only where it covers at least NO_CHANGE_MIN_SHARE of the shared sample's station checks (a
+#: station without a report at the start of the run has no such forecast).
+NO_CHANGE = "no_change"
+NO_CHANGE_MIN_SHARE = 0.8
+
 
 @dataclass(frozen=True)
 class BootstrapSpec:
@@ -442,6 +453,8 @@ class ModelSpec:
     credit: str
     claims: tuple[str, ...]
     notes: str = ""
+    #: A few words beside the kind, for a model that is not of one kind alone; "" for the rest.
+    kind_note: str = ""
 
     @property
     def variables(self) -> tuple[str, ...]:
@@ -619,7 +632,11 @@ MODELS: Mapping[str, ModelSpec] = MappingProxyType({
         licence=_ECCC_LICENCE, credit=_ECCC_CREDIT,
         claims=("nwp-20", "nwp-21", "nwp-22"),
         notes=("GeopotentialHeight_Sfc at step 000 only; ecCodes decodes it as orog, units m (probed 20 Dec "
-               "2026); GRIB parameter (metres or geopotential metres) not checked.")),
+               "2026); GRIB parameter (metres or geopotential metres) not checked. Since version 10.0.0 (26 May 2026, "
+               "12 UTC run) its large-scale temperature and wind are nudged toward GEML: "
+               "https://eccc-msc.github.io/open-data/en/msc-data/nwp_gdps/changelog_gdps/ and .../readme_gdps/, "
+               "both read 24 Dec 2026. Until then the page had called it physics-based without this."),
+        kind_note="guided by AI"),
     "geml": ModelSpec(
         id="geml", name="GEML", kind="AI", producer="ECCC",
         ic_tag="GDPS", ic_verified=False,
@@ -833,6 +850,8 @@ VERSION_BREAKS: tuple[VersionBreak, ...] = (
     VersionBreak(datetime(2025, 12, 17, 12, tzinfo=timezone.utc), ("aigfs",), "AIGFS, AIGEFS, HGEFS v1.0", "ai-9"),
     VersionBreak(datetime(2026, 3, 2, tzinfo=timezone.utc), ("aicon",), "AICON operational", "ai-21"),
     VersionBreak(datetime(2026, 5, 12, 6, tzinfo=timezone.utc), ("ifs025", "aifs_single"), "IFS 50r1 and AIFS v2, from 06 UTC", "ai-2"),
+    # the ECCC change log read on 24 Dec 2026 (ModelSpec "gdps", notes); it has no claim id in the dossier
+    VersionBreak(datetime(2026, 5, 26, 12, tzinfo=timezone.utc), ("gdps",), "GEM GDPS 10.0, guided by the AI model GEML, from 12 UTC", ""),
     VersionBreak(datetime(2026, 7, 27, 12, tzinfo=timezone.utc), ("aigfs",), "AIGFS v1.1, from 12 UTC", "ai-10"),
     VersionBreak(datetime(2026, 10, 6, tzinfo=timezone.utc), (), "ICON-EU on grid #62", "nwp-15"),
     VersionBreak(datetime(2026, 10, 20, tzinfo=timezone.utc), (), "ECMWF 0.1 deg open data", "nwp-2"),

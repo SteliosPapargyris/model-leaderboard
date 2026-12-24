@@ -5,11 +5,13 @@ Each test names the finding it covers. Known answers are worked out by hand in t
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 
 from mlb import config, io, schema
@@ -51,12 +53,70 @@ def test_12z_run_rescored_after_00z_run_of_same_date(tmp_path):
     time.sleep(0.02)
     io.write_pairs(_pairs(r00, [12]), tmp_path)   # match adds lead 12 to both runs
     io.write_pairs(_pairs(r12, [12]), tmp_path)
-    assert aggregate.score_runs([r00, r12], data_dir=tmp_path) == 24   # both runs, leads 6 and 12
+    # both runs, leads 6 and 12, and for the 12 UTC run the yardstick "no change" (24 Dec 2026): the 00 UTC run at
+    # +12 h holds its start reports, 2 leads x 3 regions
+    assert aggregate.score_runs([r00, r12], data_dir=tmp_path) == 24 + 6
     sums = io.read_daily_sums(r00.date(), r00.date(), tmp_path)
     g = sums.loc[sums["region"] == "global"]
     assert sorted(g.loc[g["run_hour"] == 12, "lead_h"].unique()) == [6, 12]   # was [6] before the fix
     assert aggregate.score_runs([r00, r12], data_dir=tmp_path) == 0    # nothing changed: both skipped
     assert aggregate.run_is_scored(r12, tmp_path)
+
+
+def test_no_change_yardstick(tmp_path):
+    """24 Dec 2026: the forecast "no change" is each station's report at the start of the run, by hand. Start, 2 Dec
+    00 UTC: 10.0, 12.0 and a report that failed a check. A day later: 11.5, 7.0 and 3.0. So it misses by -1.5, within
+    2 °C, and by +5.0, on 2 of the 3 stations the models are scored on."""
+    def rows(run, lead, obs, bad=()):
+        return pd.DataFrame([dict(model=m, run_init=run, run_hour=run.hour, lead_h=lead, valid_time=run + timedelta(hours=lead),
+                                  station_id=f"S:1000{k}", variable="t2m", fc_raw=9.0, fc_corr=9.0, obs=o,
+                                  obs_time=run + timedelta(hours=lead), dz_m=0.0, qc_flag=QCF["range"] if k in bad else 0,
+                                  is_europe=True, is_greece=k == 1)
+                             for m in ("ifs025", "gfs025") for k, o in enumerate(obs, start=1)])
+    run = utc(2026, 12, 2, 0)
+    io.write_pairs(rows(run, 24, [11.5, 7.0, 3.0]), tmp_path)
+    assert aggregate.score_runs([run], data_dir=tmp_path) == 6       # no earlier run: no yardstick, 2 models x 3 regions
+    io.write_pairs(rows(run - timedelta(hours=24), 24, [11.0, 12.0, 8.0]), tmp_path)
+    io.write_pairs(rows(run - timedelta(hours=12), 12, [10.0, 12.0, 90.0], bad=(3,)), tmp_path)
+    assert aggregate.start_reports(run, tmp_path)["start"].tolist() == [10.0, 12.0]          # the nearer run is used
+    assert aggregate.score_runs([run], force=True, data_dir=tmp_path) == 9
+    s = io.read_daily_sums(run.date(), run.date(), tmp_path).set_index(["region", "model"])
+    y = s.loc[("global", config.NO_CHANGE)]
+    assert (y["n"], y["n_close"], y["sum_abs_e"], y["sum_e"]) == (2, 1, 6.5, 3.5)
+    assert s.loc[("global", "ifs025"), "n"] == 3
+    assert s.loc[("greece", config.NO_CHANGE), ["n", "n_close"]].tolist() == [1, 1]
+    # on a board only where it covers 80 % of the shared station checks: 2 of 3 is too few
+    g = s.loc[["global"]].reset_index().query("model == @config.NO_CHANGE")
+    assert json_export.no_change_scores(g, [run.date()], 3) == (None, None)
+    assert json_export.no_change_scores(g, [run.date()], 2) == (0.5, 3.25)
+    assert json_export.no_change_scores(g, [], 0) == (None, None)
+
+
+def test_sums_of_an_older_layout_are_scored_once_more(tmp_path):
+    """24 Dec 2026: the daily sums got a new column, n_close. A file without it still reads and merges, and every run
+    the boards can use is scored once more, also those past the job's own 31 days, which the +240 h window needs."""
+    old_run, new_run, too_old = utc(2026, 11, 18, 0), utc(2026, 12, 24, 0), utc(2026, 10, 1, 0)
+    for r in (old_run, new_run, too_old):
+        io.write_pairs(_pairs(r, [6]), tmp_path)
+    assert aggregate.score_runs([old_run, new_run, too_old], data_dir=tmp_path) == 18   # 3 runs x 2 models x 3 regions
+    # put the files and stamps back to the layout of before
+    for r in (old_run, new_run, too_old):
+        p = io.daily_sums_path(r.date(), tmp_path)
+        t = pq.read_table(p)
+        pq.write_table(t.drop_columns(["n_close"]), p)
+        stamp = io.scored_stamp_path(r, tmp_path)
+        v = json.loads(stamp.read_text())
+        v.pop("sums")
+        io.write_json_atomic(v, stamp)
+    s = io.read_daily_sums(old_run.date(), old_run.date(), tmp_path)
+    assert len(s) == 6 and s["n_close"].isna().all()
+    assert aggregate.stale_runs(new_run, tmp_path) == [old_run, new_run]   # 1 Oct is out of every board's reach
+    assert aggregate.score_runs([new_run], data_dir=tmp_path) == 12        # the run asked for and the old one
+    s = io.read_daily_sums(old_run.date(), old_run.date(), tmp_path)
+    # every forecast is 1.0 off (10 against 9), so all n are within 2
+    assert (s.loc[s["region"] == "global", "n_close"] == s.loc[s["region"] == "global", "n"]).all()
+    assert aggregate.score_runs([new_run], data_dir=tmp_path) == 0
+    assert aggregate.stale_runs(new_run, tmp_path) == []
 
 
 # --------------------------------------------------------------------------------------------------

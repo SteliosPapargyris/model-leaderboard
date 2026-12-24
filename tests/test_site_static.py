@@ -43,6 +43,7 @@ GENERATED_AT = datetime(2026, 12, 20, 9, 14, tzinfo=timezone.utc)
 _SHAPE = {"t2m": (1.4, 3.3), "td2m": (1.8, 3.7), "wspd10": (1.7, 3.0), "mslp": (0.8, 7.5)}
 _REGION_FACTOR = {"global": 1.0, "europe": 0.92, "greece": 1.15}
 _REGION_STATIONS = {"global": 4100, "europe": 1600, "greece": 35}
+_RAIN_EVENT_SHARE = {1: 0.38, 10: 0.08, 50: 0.004}   # of the station days, made up
 _BELOW_THE_LINE = "aigfs"          # shown below the line on ranked windows (21 of 30 runs)
 _BREAK_IN_WINDOW = ("greece", "geml")  # exercises the version-break mark on the Greece boards
 
@@ -74,6 +75,19 @@ def _ranks(scores: dict[str, float | None]) -> dict[str, str | None]:
             prev_num = pos
         prev_val = v
     return out
+
+
+def _near(rows: list[dict], key: str, flag: str) -> None:
+    """The "too close to call" flags of the simple view, 1 when at most 0.015 below the first of the group (fixture
+    rule only; the boards use rank.plain_ties)."""
+    for row in rows:
+        row[flag] = [None] * len(row[key])
+    for i in range(len(rows[0][key])):
+        lead = None
+        for row in sorted((r for r in rows if r["in_sample"][i] and r[key][i] is not None), key=lambda r: -r[key][i]):
+            row[flag][i] = int(lead is not None and lead - row[key][i] <= 0.015)
+            if not row[flag][i]:
+                lead = row[key][i]
 
 
 def _board(param: str, region: str, run_hour: int, window: config.WindowSpec) -> dict:
@@ -135,9 +149,14 @@ def _board(param: str, region: str, run_hour: int, window: config.WindowSpec) ->
             "skill_hi": [_r(v + h, dec["skill_hi"]) for v, h in zip(skill, half)],
             "activity": [_r(v, dec["activity"]) for v in r["activity"]],
             "large_err_share": [_r(v, dec["large_err_share"]) for v in r["share"]],
+            # as if the errors were normal with this RMSE and no bias
+            "close_share": [_r(math.erf(spec.close / (v * math.sqrt(2))), dec["close_share"]) for v in r["rmse"]],
             "runs": [int(r["runs"]) if r["avail"][i] else 0 for i in range(len(leads))],
             "in_sample": [bool(r["avail"][i] and (ranked or not window.ranked)) for i in range(len(leads))],
         })
+    _near(out_models, "close_share", "close_tie")
+    # the yardstick "no change": as good as the models in the first hours, then flat (made-up shape)
+    same = rf * a * (1 + 2.2 * (1 - np.exp(-4 * x)))
     n_st = _REGION_STATIONS[region]
     cases = [int(n_st * runs_exp * (0.93 - 0.02 * xi)) for xi in x]
     board = {
@@ -151,6 +170,8 @@ def _board(param: str, region: str, run_hour: int, window: config.WindowSpec) ->
         "qc_rejected": {"range": int(rng.integers(0, 20)), "supersaturation": int(rng.integers(0, 40)),
                         "gross": int(rng.integers(0, 60)), "height": int(rng.integers(50, 400))},
         "models": out_models,
+        "no_change": {"close_share": [_r(math.erf(spec.close / (v * math.sqrt(2))), dec["close_share"]) for v in same],
+                      "mae": [_r(0.79 * v, dec["mae"]) for v in same]},
         "notes": [SYNTHETIC_NOTE],
     }
     return board
@@ -178,6 +199,12 @@ def _rain_board(region: str, run_hour: int, window: config.WindowSpec) -> dict:
             vals[f"ets{t:g}"] = np.where(avail, ets, np.nan)
             vals[f"fbi{t:g}"] = np.where(avail, rng.uniform(0.8, 1.4) + 0.1 * x, np.nan)
             vals[f"sedi{t:g}"] = np.where(avail, np.clip(1.4 * ets + 0.2, -1, 1), np.nan)
+            # the shares of the simple view that go with this ETS, frequency bias and share of events
+            ob = _RAIN_EVENT_SHARE[t]
+            fo = vals[f"fbi{t:g}"] * ob
+            hit = (fo * ob + ets * (fo + ob - fo * ob)) / (1 + ets)
+            vals[f"caught{t:g}"] = np.where(avail, hit / ob, np.nan)
+            vals[f"false{t:g}"] = np.where(avail, 1 - hit / fo, np.nan)
         vals["mean_fc"] = np.where(avail, rng.uniform(1.6, 2.4), np.nan)
         raw[mid] = (vals, avail)
     ref = raw[config.REFERENCE_MODEL][0]["ets1"]
@@ -191,12 +218,14 @@ def _rain_board(region: str, run_hour: int, window: config.WindowSpec) -> dict:
         half = 0.02 + 0.03 * x * (2 if window.days == 7 else 1)
         row = {"model": mid, "ranked": bool(window.ranked), "version_break": False,
                "rank": [ranks[i].get(mid) if window.ranked else None for i in range(len(leads))]}
-        for k, nd in dec.items():
+        for k, nd in {**dec, **schema.RAIN_PLAIN}.items():
             src = {"ets_diff": diff, "ets_diff_lo": diff - half, "ets_diff_hi": diff + half}.get(k, v.get(k))
             row[k] = [_r(z, nd) for z in src]
         row["runs"] = [window.days if a else 0 for a in avail]
         row["in_sample"] = [bool(a) for a in avail]
         out_models.append(row)
+    for k in schema.RAIN_TIES:
+        _near([m for m in out_models if any(v is not None for v in m[k])], k, f"{k}_tie")
     n_st = {"global": 2500, "europe": 900, "greece": 22}[region]
     cases = [int(n_st * window.days * 0.95) for _ in leads]
     return {
@@ -205,8 +234,7 @@ def _rain_board(region: str, run_hour: int, window: config.WindowSpec) -> dict:
         "reference_model": config.REFERENCE_MODEL, "generated_at": schema.iso_utc(GENERATED_AT),
         "first_run": first.isoformat(), "last_run": last.isoformat(), "leads": leads,
         "thresholds_mm": [float(t) for t in config.RAIN_THRESHOLDS_MM], "cases": cases,
-        "events": {"1": [int(c * 0.38) for c in cases], "10": [int(c * 0.08) for c in cases],
-                   "50": [int(c * 0.004) for c in cases]},
+        "events": {f"{t:g}": [int(c * s) for c in cases] for t, s in _RAIN_EVENT_SHARE.items()},
         "mean_obs": [2.1] * len(leads), "runs_expected": [window.days] * len(leads),
         "provisional_runs": [min(config.PROVISIONAL_DAYS, window.days)] * len(leads),
         "qc_rejected": {"gross": int(rng.integers(0, 10)), "inconsistent": int(rng.integers(5, 60)),
@@ -256,7 +284,7 @@ def build_fixtures() -> dict[str, bytes]:
 
     def model_entry(mid: str) -> dict:
         m = config.get_model(mid)
-        return {"id": m.id, "name": m.name, "kind": m.kind, "producer": m.producer, "ic_tag": m.ic_tag,
+        return {"id": m.id, "name": m.name, "kind": m.kind, "kind_note": m.kind_note, "producer": m.producer, "ic_tag": m.ic_tag,
                 "ic_verified": m.ic_verified, "version": m.version, "step_h": m.step_h,
                 "max_lead_h": {f"{h:02d}": m.max_lead_h[h] for h in config.RUN_HOURS if h in m.max_lead_h},
                 "params": list(m.variables), "credit": m.credit, "licence": m.licence}
@@ -274,7 +302,7 @@ def build_fixtures() -> dict[str, bytes]:
         "leads": list(config.LEADS), "headline_leads": list(config.HEADLINE_LEADS),
         "run_hours": list(config.RUN_HOURS), "provisional_days": config.PROVISIONAL_DAYS,
         "params": [{"id": p.id, "label": p.label, "unit": p.error_unit, "value_unit": p.value_unit,
-                    "rank_metric": p.rank_metric, "shown": list(p.shown), "large_error": p.large_error,
+                    "rank_metric": p.rank_metric, "shown": list(p.shown), "large_error": p.large_error, "close": p.close,
                     "models": list(config.models_for_param(p.id))} for p in (config.PARAMS[i] for i in config.PARAM_IDS)]
         + ([{"id": config.RAIN_ID, "label": config.RAIN_LABEL, "unit": "mm", "value_unit": "mm", "rank_metric": "ets1",
              "shown": ["fbi", "sedi"], "large_error": None, "models": list(config.RAIN_MODEL_IDS), "kind": "rain",

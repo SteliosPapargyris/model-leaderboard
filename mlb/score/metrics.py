@@ -17,7 +17,7 @@ from mlb import schema
 
 #: DAILY_SUMS columns that add up across days.
 SUM_COLUMNS: tuple[str, ...] = ("n", "sum_e", "sum_e2", "sum_abs_e", "sum_f", "sum_f2", "sum_o", "sum_o2",
-                                "sum_fo", "n_large_err")
+                                "sum_fo", "n_large_err", "n_close")
 
 #: Activity is computed only for stations with at least this many cases at the lead in the window
 #: (proposal: fewer gives an unstable standard deviation; no source).
@@ -32,7 +32,8 @@ def errors(f: np.ndarray | pd.Series, o: np.ndarray | pd.Series) -> np.ndarray:
     return schema.round01(fv - ov)
 
 
-def case_sums(f: np.ndarray | pd.Series, o: np.ndarray | pd.Series, large_error: float | None) -> dict[str, float | int | None]:
+def case_sums(f: np.ndarray | pd.Series, o: np.ndarray | pd.Series, large_error: float | None,
+              close: float | None = None) -> dict[str, float | int | None]:
     """Sufficient statistics of one group of cases: the DAILY_SUMS value columns."""
     fv = schema.round01(np.asarray(f, dtype="float64"))
     ov = schema.round01(np.asarray(o, dtype="float64"))
@@ -42,6 +43,7 @@ def case_sums(f: np.ndarray | pd.Series, o: np.ndarray | pd.Series, large_error:
         "sum_abs_e": float(np.abs(e).sum()), "sum_f": float(fv.sum()), "sum_f2": float((fv * fv).sum()),
         "sum_o": float(ov.sum()), "sum_o2": float((ov * ov).sum()), "sum_fo": float((fv * ov).sum()),
         "n_large_err": None if large_error is None else int(np.count_nonzero(np.abs(e) > large_error)),
+        "n_close": None if close is None else int(np.count_nonzero(np.abs(e) <= close)),
     }
 
 
@@ -64,6 +66,12 @@ def large_error_share(n_large: float | None, n: float) -> float | None:
     if n_large is None or (isinstance(n_large, float) and math.isnan(n_large)) or n <= 0:
         return None
     return n_large / n
+
+
+def close_share(n_close: float | None, n: float) -> float | None:
+    """Share of cases with |e| at most the parameter's tolerance (config.ParamSpec.close); None without a count. A
+    window holding a run date scored before the count existed sums to NaN, so it has no share rather than a low one."""
+    return large_error_share(n_close, n)
 
 
 def score(metric: str, sums: Mapping[str, float]) -> float | None:
@@ -89,11 +97,12 @@ def skill_pct(score_model: float | None, score_ref: float | None) -> float | Non
 
 
 def summarise(sums: Mapping[str, float], *, has_large: bool) -> dict[str, float | None]:
-    """rmse, mae, bias and large_err_share from one set of summed columns."""
+    """rmse, mae, bias, large_err_share and close_share from one set of summed columns."""
     n = sums["n"]
     return {
         "rmse": rmse(sums["sum_e2"], n), "mae": mae(sums["sum_abs_e"], n), "bias": bias(sums["sum_e"], n),
         "large_err_share": large_error_share(sums.get("n_large_err") if has_large else None, n),
+        "close_share": close_share(sums.get("n_close"), n),
     }
 
 

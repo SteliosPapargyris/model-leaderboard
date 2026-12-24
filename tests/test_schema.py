@@ -51,6 +51,7 @@ def sums_frame() -> pd.DataFrame:
         "date": [date(2026, 12, 17)], "run_hour": [0], "model": ["ifs025"], "variable": ["t2m"],
         "region": ["greece"], "lead_h": [6], "n": [2], "sum_e": [0.1], "sum_e2": [0.05], "sum_abs_e": [0.3],
         "sum_f": [10.0], "sum_f2": [50.0], "sum_o": [9.9], "sum_o2": [49.0], "sum_fo": [49.5], "n_large_err": [0],
+        "n_close": [2],
     })
 
 

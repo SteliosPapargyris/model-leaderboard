@@ -161,6 +161,41 @@ def test_large_error_share():
     assert res.models[B].large_err_share == 0.0
 
 
+def test_close_share():
+    """The share of forecasts close to the measurement (the simple view of the page, 24 Dec 2026), by hand."""
+    # B's errors 2 0 -2 -1 0 3: five of six are at most 2 off, the edge included; at most 1.9 off: three.
+    e_b = np.array([2, 0, -2, -1, 0, 3], float)
+    o = np.zeros(6)
+    assert metrics.case_sums(e_b, o, None, 2.0)["n_close"] == 5
+    assert metrics.case_sums(e_b, o, None, 1.9)["n_close"] == 3
+    assert metrics.case_sums(e_b, o, 5.0)["n_close"] is None
+    assert metrics.close_share(5, 6) == pytest.approx(5 / 6)
+    assert metrics.close_share(None, 6) is None and metrics.close_share(float("nan"), 6) is None and metrics.close_share(0, 0) is None
+    # through the pipeline with the real t2m tolerance of 2 °C: B 5 of 6
+    fc, obs = base_case()
+    days = [date(2026, 12, 1), date(2026, 12, 2)]
+    rows = lead_rows(aggregate.daily_sums_from_pairs(pairs_of(fc, obs)))
+    res = rank.score_lead(rows, days, models=[A, B], eligible={A, B}, key=("t",))
+    assert res.models[B].close_share == pytest.approx(5 / 6)
+    # one run date scored before the count existed: no share for the window, rather than one that is too low
+    old = rows.copy()
+    old["n_close"] = old["n_close"].astype("float64").where(old["date"] != days[0])
+    assert rank.score_lead(old, days, models=[A, B], eligible={A, B}, key=("t",)).models[B].close_share is None
+    assert rank.score_lead(rows.drop(columns="n_close"), days, models=[A, B], eligible={A, B}, key=("t",)).models[B].close_share is None
+
+
+def test_plain_ties():
+    """"About the same" by the close share (the simple view, 24 Dec 2026), 100 cases a day over 10 days."""
+    n = np.full(10, 100.0)
+    # A: 80 close every day. B: 89 and 69 in turn, 79 on average. C: 76 every day. D: 85 and 65 in turn, 75.
+    close = {"a": np.full(10, 80.0), "b": np.tile([89.0, 69.0], 5), "c": np.full(10, 76.0), "d": np.tile([85.0, 65.0], 5)}
+    # A less B is -2.3 or +4.3 over a 3-day block, so the interval holds zero: B goes with A. A less C is 4 every
+    # day: C starts a group of its own, though B less C could be zero too (no chain). D goes with C.
+    assert rank.plain_ties(close, n, list(close), ("x",)) == {"a": False, "b": True, "c": False, "d": True}
+    assert rank.plain_ties({k: v[:3] for k, v in close.items()}, n[:3], list(close), ("x",)) == {}   # 3 days or fewer
+    assert rank.plain_ties(close, np.zeros(10), list(close), ("x",)) == {} and rank.plain_ties({}, n, [], ("x",)) == {}
+
+
 def test_float32_storage_does_not_move_errors_across_threshold():
     # 5.1 and 0.1 are not exact in float32; e must still be exactly 5.0, not > 5.0
     f = np.array([5.1], dtype=np.float32)

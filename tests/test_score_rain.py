@@ -189,6 +189,21 @@ def test_rain_board_ranks_on_ets(scored):
     assert m["gfs025"]["ets10"][i] == pytest.approx(0.7 / 2.7, abs=1e-3)
     assert m["gfs025"]["fbi1"][i] == pytest.approx(5 / 6, abs=0.01)
     assert m["gfs025"]["ets_diff"][i] == pytest.approx(2 / 3 - 1, abs=1e-3)
+    # the plain shares of the simple view (24 Dec 2026), from the counts of test_rain_score_end_to_end: per run 10
+    # station days, 6 with rain. IFS right on all; GFS misses one; AIFS says rain on 4 dry ones.
+    assert [m[k]["caught1"][i] for k in ("ifs025", "gfs025", "aifs_single")] == [1.0, 0.83, 1.0]
+    assert [m[k]["false1"][i] for k in ("ifs025", "gfs025", "aifs_single")] == [0.0, 0.0, 0.4]
+    assert m["gfs025"]["caught10"][i] == 0.33 and m["gfs025"]["false10"][i] == 0.0    # 1 of 3 totals of 10 mm
+    assert m["icon"]["false1"][i] is None and m["icon"]["caught1"][i] is None
+    # "about the same" by ETS: the same difference every day, so none is at 1 mm; at 10 mm AIFS forecasts the same 3
+    # totals as IFS and no other, and GFS 1 of 3
+    assert [m[k]["ets1_tie"][i] for k in ("ifs025", "gfs025", "aifs_single", "icon")] == [0, 0, 0, None]
+    assert [m[k]["ets10_tie"][i] for k in ("ifs025", "gfs025", "aifs_single", "icon")] == [0, 0, 1, None]
+    assert [m[k]["ets10"][i] for k in ("ifs025", "aifs_single")] == [1.0, 1.0]
+    # a 3-day sample is too short to tell models apart
+    b3 = rain_board.build_rain_board(sums, region="global", run_hour=0, window=config.WindowSpec("3d", 3, True, "3 days"),
+                                     now=BOARD_NOW, generated_at="x")
+    assert b3["shared_days"][i] == 3 and {x["ets1_tie"][i] for x in b3["models"]} == {None}
     assert [m[k]["rank"][i] for k in ("ifs025", "gfs025", "aifs_single")] == ["1", "2", "3"]
     assert m["icon"]["ranked"] is False and m["icon"]["ets1"][i] is None
     assert b["qc_rejected"] == {"gross": 9 * 5, "inconsistent": 9 * 5, "unsupported": 0}
