@@ -8,9 +8,10 @@ manifest are then removed.
 
 Sources of the numbers:
 - rmse, mae, bias, large_err_share, close_share, skill and ranks: DAILY_SUMS through mlb.score.rank.
-- activity (median over stations of sd(f) / sd(o), 6.9), usual and qc_rejected: PAIRS, read with DuckDB,
+- activity (median over stations of sd(f) / sd(o), 6.9), usual, spread and qc_rejected: PAIRS, read with DuckDB,
   because none can come from daily sums (scaffold note). Activity uses the homogenised cases of
   every run in the lead's window.
+- the station data of the simple view's graphics (25 Dec 2026): PAIRS, in mlb.export.graphics.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import tempfile
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -29,6 +31,7 @@ from typing import Any, Iterable, Mapping, Sequence
 import pandas as pd
 
 from mlb import config, io, schema
+from mlb.export import graphics
 from mlb.score import aggregate, metrics, rank
 
 log = logging.getLogger("mlb.export")
@@ -36,8 +39,9 @@ log = logging.getLogger("mlb.export")
 #: Lead of the default view (proposal: day 3, one of config.HEADLINE_LEADS, as in MANIFEST_EXAMPLE).
 DEFAULT_LEAD_H = 72
 #: Per-board size target: 22.4 KB in dossier 8.4, 25 KB at first; 30 KB since 24 Dec 2026, as the live 30-day boards had
-#: reached 25.9 KB (day counts, 23 Dec) and the close share adds 1.8 KB. The web server sends them compressed.
-BOARD_SIZE_TARGET = 30_000
+#: reached 25.9 KB (day counts, 23 Dec) and the close share adds 1.8 KB; 41 KB since 25 Dec 2026, for the hundred misses
+#: per model that the simple view draws (spread, 9.6 KB). The web server sends them compressed.
+BOARD_SIZE_TARGET = 41_000
 
 _CLAIMS = re.compile(r"\s*\[[a-z]+-\d+(?:,\s*[a-z]+-\d+)*\]")
 
@@ -158,14 +162,16 @@ _HOMOGENEOUS = """
 
 def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
                   min_cases: int = metrics.ACTIVITY_MIN_CASES,
-                  lead_chunks_n: int | None = None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """(activity, qc, usual) frames from PAIRS.
+                  lead_chunks_n: int | None = None
+                  ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, graphics.MissCounts]:
+    """(activity, qc, usual, misses) from PAIRS.
 
     activity: win, run_hour, variable, lead_h, model, region, activity.
     qc: win, run_hour, variable, region, then one count column per schema.QC_FLAGS name (cases, not
     model rows, over all leads of the window).
     usual: win, run_hour, variable, lead_h, region, date, n, n_close, sum_abs_e: daily sums of the yardstick
     (config.USUAL_MIN_SHARE), a forecast that always gives the station's average of the window's other days.
+    misses: how many misses of each size per run date, of the models and of that yardstick, at whole-day lead times.
     ``min_cases``: the days a station needs for its activity and for its average (the tests take fewer).
     """
     import duckdb
@@ -176,8 +182,9 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
     act_cols = ["win", "run_hour", "variable", "lead_h", "model", "region", "activity"]
     qc_cols = ["win", "run_hour", "variable", "region", *schema.QC_FLAGS]
     use_cols = ["win", "run_hour", "variable", "lead_h", "region", "date", "n", "n_close", "sum_abs_e"]
+    misses = graphics.MissCounts()
     if not files:
-        return pd.DataFrame(columns=act_cols), pd.DataFrame(columns=qc_cols), pd.DataFrame(columns=use_cols)
+        return pd.DataFrame(columns=act_cols), pd.DataFrame(columns=qc_cols), pd.DataFrame(columns=use_cols), misses
     spill = Path(tempfile.gettempdir()) / "mlb_duckdb"
     spill.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect(config={"memory_limit": config.DUCKDB_MEMORY_LIMIT, "threads": int(config.DUCKDB_THREADS),
@@ -227,7 +234,7 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
             w AS (SELECT c.*, wins.win, COUNT(*) OVER s AS n, SUM(c.o) OVER s AS so FROM c JOIN wins
                   ON c.run_hour = wins.run_hour AND c.lead_h = wins.lead_h AND c.d BETWEEN wins.d0 AND wins.d1
                   WINDOW s AS (PARTITION BY wins.win, c.lead_h, c.station_id))
-            SELECT win, run_hour, variable, lead_h, d, ie, ig, CAST(ABS(ROUND((so - o) / (n - 1)) - o) AS BIGINT) AS ae
+            SELECT win, run_hour, variable, lead_h, d, ie, ig, CAST(ROUND((so - o) / (n - 1)) - o AS BIGINT) AS e, ABS(e) AS ae
             FROM w WHERE n >= {min_cases} AND n > 1
             """).format(piece=piece, min_cases=int(min_cases)), [files])
             sel = []
@@ -240,6 +247,16 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
             part = con.execute(" UNION ALL ".join(sel)).df()
             if len(part):
                 use_parts.append(part)
+            # The size of every miss at whole-day lead times, counted per run date, so that a board can add up the dates
+            # its models share: first the yardstick's, then the models'.
+            sized = ("COUNT(*) AS n, COUNT(*) FILTER (WHERE {e}) AS ne, COUNT(*) FILTER (WHERE {g}) AS ng "
+                     "FROM {t} WHERE lead_h % 24 = 0 GROUP BY ALL")
+            for (win,), part in con.execute("SELECT win, lead_h, 'usual' AS model, d, e, " +
+                                            sized.format(e="ie", g="ig", t="spread")).df().groupby(["win"]):
+                misses.add(part, variable=variable, run_hour=run_hour, window=win)
+            misses.add(con.execute((_HOMOGENEOUS + " SELECT lead_h, model, d, CAST(ROUND(f * 10) - ROUND(o * 10) AS INTEGER) AS e, " +
+                                    sized.format(e="is_europe", g="is_greece", t="ok")).format(piece=piece + " AND lead_h % 24 = 0"),
+                                   [files]).df(), variable=variable, run_hour=run_hour)
             qbase = """
             WITH c AS (
                 SELECT DISTINCT run_init, CAST(run_hour AS INTEGER) AS run_hour, CAST(lead_h AS INTEGER) AS lead_h,
@@ -269,7 +286,7 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
         qcount = qc_all
     usual = pd.concat(use_parts, ignore_index=True) if use_parts else pd.DataFrame(columns=use_cols)
     usual["date"] = pd.to_datetime(usual["date"]).dt.date
-    return activity[act_cols], qcount[qc_cols], usual[use_cols]
+    return activity[act_cols], qcount[qc_cols], usual[use_cols], misses
 
 
 # --------------------------------------------------------------------------------------------------
@@ -290,9 +307,10 @@ def usual_scores(rows: pd.DataFrame, dates: Sequence[date], cases: int) -> tuple
 
 def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, window: config.WindowSpec,
                 now: datetime, generated_at: str, activity: pd.DataFrame | None = None,
-                qc_rejected: Mapping[str, int] | None = None, usual: pd.DataFrame | None = None) -> schema.Board:
+                qc_rejected: Mapping[str, int] | None = None, usual: pd.DataFrame | None = None,
+                misses: graphics.MissCounts | None = None) -> schema.Board:
     """One board object. ``sums``: DAILY_SUMS rows (any extent; filtered here). ``activity`` and ``usual``: rows of
-    pairs_numbers()[0] and [2] (filtered here)."""
+    pairs_numbers()[0] and [2] (filtered here); ``misses``: its [3], for the board's spread."""
     spec = config.PARAMS[param]
     models = board_models(param, run_hour)
     s = sums.loc[(sums["variable"] == param) & (sums["region"] == region) &
@@ -330,6 +348,7 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
         m: {k: [] for k in ("rank", *schema.BOARD_METRICS, "close_group", "runs", "days", "in_sample")} for m in models}
     cases, provisional, used, shared = [], [], [], []
     yard: dict[str, list[float | None]] = {"close_share": [], "mae": []}
+    spread: schema.BoardSpread = {"leads": [], "levels": list(graphics.MISS_LEVELS), "models": {m: [] for m in models}, "usual": []}
     for lead in config.LEADS:
         dates = dates_by_lead[lead]
         rows = by_lead.get(lead, s.iloc[0:0] if len(s) else s)
@@ -367,6 +386,15 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
             pm["days"].append(int(ml.days))
             # the page's headline cards and table groups compare only the models in the common sample
             pm["in_sample"].append(bool(ml.in_sample and ml.n))
+        if misses is not None and lead % 24 == 0:
+            spread["leads"].append(lead)
+            key = dict(variable=param, run_hour=run_hour, lead_h=lead, region=region, dates=res.common_dates)
+            for m in models:
+                pm = per_model[m]
+                spread["models"][m].append(graphics.spread_text(
+                    misses.total(model=m, **key), pm["close_share"][-1], spec.close) if pm["in_sample"][-1] else None)
+            spread["usual"].append(graphics.spread_text(
+                misses.total(model="usual", window=window.id, **key), yard["close_share"][-1], spec.close))
     first_run = min(used).isoformat() if used else None
     last_run = max(used).isoformat() if used else None
     out_models: list[schema.BoardModel] = []
@@ -389,6 +417,8 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
         "shared_days": shared,
         "usual": yard,
     }
+    if misses is not None:
+        board["spread"] = spread
     # runs_in_window also with the preview rule off: the page caps day counts by it (fix check, 23 Dec 2026)
     board["runs_in_window"] = runs_in
     if config.DEMO_UNTIL_FULL_WINDOW:
@@ -567,7 +597,23 @@ def _referenced(manifest_path: Path) -> set[str]:
     refs = {b["file"] for b in m.get("boards", []) if isinstance(b, dict) and "file" in b}
     if m.get("stations_file"):
         refs.add(m["stations_file"])
+    if isinstance(m.get("graphics"), dict) and "dir" in m["graphics"]:
+        refs.add(m["graphics"]["dir"])
     return refs
+
+
+def _graphics(out: Path, mpath: Path, **kw: Any) -> schema.ManifestGraphics | None:
+    """The station data of the simple view's graphics. An error there must not hold back the scores, so it is logged and
+    the folder of the manifest before stays in use, if there is one."""
+    try:
+        return graphics.build(out, **kw)
+    except Exception:  # noqa: BLE001
+        log.exception("graphics: the station data could not be made; the last ones stay")
+    try:
+        old = json.loads(mpath.read_text(encoding="utf-8")).get("graphics")
+        return old if old and (out / old["dir"]).is_dir() else None
+    except (OSError, ValueError, AttributeError, KeyError):
+        return None
 
 
 def build_site(*, out_dir: Path | None = None, now: datetime | None = None,
@@ -582,7 +628,7 @@ def build_site(*, out_dir: Path | None = None, now: datetime | None = None,
     sums = io.read_daily_sums(first, last, data_dir)
     if len(sums):
         sums = sums.assign(date=pd.to_datetime(sums["date"]).dt.date)
-    activity, qcounts, usual = pairs_numbers(now, data_dir)
+    activity, qcounts, usual, misses = pairs_numbers(now, data_dir)
     entries: list[schema.ManifestBoard] = []
     default_cases: list[int] | None = None
     default_key = (config.PARAM_IDS[0], config.REGION_IDS[0], config.RUN_HOURS[0], config.DEFAULT_WINDOW)
@@ -594,7 +640,8 @@ def build_site(*, out_dir: Path | None = None, now: datetime | None = None,
                                     (qcounts["variable"] == param) & (qcounts["region"] == region)]
                     qd = {name: int(q[name].sum()) for name in schema.QC_FLAGS} if len(q) else None
                     board = build_board(sums, param=param, region=region, run_hour=h, window=w, now=now,
-                                        generated_at=generated_at, activity=activity, qc_rejected=qd, usual=usual)
+                                        generated_at=generated_at, activity=activity, qc_rejected=qd, usual=usual,
+                                        misses=misses)
                     schema.validate_board(board)
                     if (param, region, h, w.id) == default_key:
                         default_cases = list(board["cases"])
@@ -616,11 +663,18 @@ def build_site(*, out_dir: Path | None = None, now: datetime | None = None,
         write_bytes_atomic(out / stations_rel, data)
     manifest = build_manifest(entries, generated_at=generated_at, now=now, stations_file=stations_rel,
                               data_dir=data_dir, default_cases=default_cases)
-    schema.validate_manifest(manifest)
     mpath = out / schema.MANIFEST_NAME
+    drawn = _graphics(out, mpath, now=now, sums=sums, stations=stations, data_dir=data_dir)
+    if drawn:
+        manifest["graphics"] = drawn
+    schema.validate_manifest(manifest)
     keep = _referenced(mpath) | {e["file"] for e in entries} | ({stations_rel} if stations_rel else set())
+    keep |= {drawn["dir"]} if drawn else set()
     write_bytes_atomic(mpath, encode(manifest))
     for old in list((out / "boards").glob("*.json")) + list(out.glob("stations.*.json")):
         if old.relative_to(out).as_posix() not in keep:
             old.unlink(missing_ok=True)
+    for old in (out / "graphics").glob("*"):  # unfinished folders of a stopped export too
+        if old.relative_to(out).as_posix() not in keep:
+            shutil.rmtree(old, ignore_errors=True)
     return out

@@ -14,7 +14,7 @@ import pandas as pd
 import pytest
 
 from mlb import config, io, schema
-from mlb.export import json_export
+from mlb.export import graphics, json_export
 from mlb.score import aggregate
 
 NOW = datetime(2026, 8, 20, 9, tzinfo=timezone.utc)
@@ -141,7 +141,7 @@ def test_usual_by_hand(tmp_path):
                                  variable="t2m", fc_raw=9.0, fc_corr=9.0, obs=o, obs_time=run + timedelta(hours=24), dz_m=0.0,
                                  qc_flag=flag, is_europe=True, is_greece=False))
     io.write_pairs(pd.DataFrame(rows), tmp_path)
-    _, _, usual = json_export.pairs_numbers(NOW, tmp_path, min_cases=2)
+    _, _, usual, misses = json_export.pairs_numbers(NOW, tmp_path, min_cases=2)
     u = usual.loc[(usual["win"] == "30d") & (usual["region"] == "europe")].sort_values("date")
     assert u[["n", "n_close", "sum_abs_e"]].to_numpy().tolist() == [[1, 0, 3.0], [1, 1, 0.0], [1, 0, 3.0]]
     assert not (usual["region"] == "greece").any()
@@ -150,6 +150,13 @@ def test_usual_by_hand(tmp_path):
     assert json_export.usual_scores(u, dates[:1], 1) == (0.0, 3.0)                    # only the days the models share
     assert json_export.usual_scores(u, dates, 6) == (None, None)                      # half of their checks: too few
     assert json_export.usual_scores(u, [], 0) == json_export.usual_scores(pd.DataFrame(), dates, 3) == (None, None)
+    # the same misses with their signs, in tenths: 13 for 10 °C, 12 for 12, 11 for 14; and the models' 9 °C, on the
+    # four checks of the three days (the second station's 5 °C once)
+    key = dict(variable="t2m", run_hour=0, lead_h=24, region="europe", dates=dates)
+    sizes = lambda c: {int(i) - graphics.CLIP: int(c[i]) for i in np.flatnonzero(c)}
+    assert sizes(misses.total(model="usual", window="30d", **key)) == {-30: 1, 0: 1, 30: 1}
+    assert sizes(misses.total(model="ifs025", **key)) == {-50: 1, -30: 1, -10: 1, 40: 1}
+    assert not misses.total(model="ifs025", **{**key, "region": "greece"}).any() and not misses.total(model="icon", **key).any()
     assert not len(json_export.pairs_numbers(NOW, tmp_path)[2])                       # 3 days: under the 10 a station needs
 
 

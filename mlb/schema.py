@@ -399,6 +399,9 @@ MANIFEST_NAME = "manifest.json"
 #: so every changed board gets a new name and only the manifest can be stale (dossier 8.4).
 BOARD_PATH_TEMPLATE = "boards/{param}_{region}_{run_hour:02d}z_{window}.{digest}.json"
 STATIONS_PATH_TEMPLATE = "stations.{digest}.json"
+#: Folder of the station data for the simple view's graphics (mlb.export.graphics), one per export, relative to the
+#: manifest; ``digest`` covers every file in it (25 Dec 2026).
+GRAPHICS_DIR_TEMPLATE = "graphics/{digest}"
 DIGEST_CHARS = 10
 #: Decimal places of each per-lead number in a board file (proposal; keeps a board near 22 KB, 8.4).
 JSON_DECIMALS: Mapping[str, int] = {
@@ -482,6 +485,19 @@ class ManifestDefault(TypedDict):
     lead_h: int
 
 
+class ManifestDay(TypedDict):
+    param: str
+    run_hour: int
+    valid: str                    # iso_utc of the day shown: the newest one whose reports are in
+
+
+class ManifestGraphics(TypedDict):
+    """Station data for the graphics of the simple view (mlb.export.graphics; 25 Dec 2026)."""
+
+    dir: str                      # GRAPHICS_DIR_TEMPLATE, relative to the manifest
+    days: list[ManifestDay]
+
+
 class Manifest(TypedDict):
     schema_version: int
     method_version: str           # config.METHOD_VERSION
@@ -501,6 +517,18 @@ class Manifest(TypedDict):
     breaks: list[ManifestBreak]
     credits: list[str]            # observation and service credit lines (model credits sit in models)
     stations_file: str | None     # STATIONS_PATH_TEMPLATE or None
+    graphics: NotRequired[ManifestGraphics]   # absent when the export could not make it
+
+
+class BoardSpread(TypedDict):
+    """A hundred typical misses per model (mlb.export.graphics.hundred), one text of 100 characters per lead time: each
+    character a step of ``levels``, sorted from too low to too high. As many lie within the limit as the close share
+    says. None where a model is not in the lead time's common sample."""
+
+    leads: list[int]              # whole days
+    levels: list[int]             # tenths of the unit
+    models: dict[str, list[str | None]]
+    usual: list[str | None]       # the yardstick without a forecast
 
 
 class BoardModel(TypedDict):
@@ -552,6 +580,7 @@ class Board(TypedDict):
     lead_runs: NotRequired[list[list[str]]]  # per lead: [oldest, newest] run date of that lead's window
     usual: NotRequired[dict[str, list[float | None]]]  # close_share and mae without a forecast (config.USUAL_MIN_SHARE)
     shared_days: NotRequired[list[int]]  # per lead: days with station checks the models above the line share
+    spread: NotRequired[BoardSpread]     # 25 Dec 2026
 
 
 class StationsFile(TypedDict):
@@ -613,9 +642,10 @@ MANIFEST_EXAMPLE: Manifest = {
     "stations_file": "stations.0b1c2d3e4f.json",
 }
 
-_MANIFEST_KEYS = tuple(Manifest.__annotations__)
+_MANIFEST_OPTIONAL = ("graphics",)
+_MANIFEST_KEYS = tuple(k for k in Manifest.__annotations__ if k not in _MANIFEST_OPTIONAL)
 _PARAM_OPTIONAL = ("kind", "leads", "thresholds_mm", "close")   # NotRequired is lost under postponed annotations
-_BOARD_OPTIONAL = ("notes", "demo", "runs_in_window", "lead_runs", "shared_days", "usual")
+_BOARD_OPTIONAL = ("notes", "demo", "runs_in_window", "lead_runs", "shared_days", "usual", "spread")
 _BOARD_KEYS = tuple(k for k in Board.__annotations__ if k not in _BOARD_OPTIONAL)
 _BOARD_MODEL_OPTIONAL = ("days", "close_share", "close_group")
 _BOARD_MODEL_KEYS = tuple(k for k in BoardModel.__annotations__ if k not in _BOARD_MODEL_OPTIONAL)
@@ -650,6 +680,12 @@ def validate_board(board: Mapping[str, Any], *, leads: Iterable[int] | None = tu
     for key, vals in board.get("usual", {}).items():
         if key not in ("close_share", "mae") or len(vals) != n:
             raise SchemaError(f"board.usual.{key}: unknown, or {len(vals)} entries for {n} leads")
+    if "spread" in board:
+        sp = board["spread"]
+        _need_keys(sp, BoardSpread.__annotations__, "board.spread")
+        for name, texts in [*sp["models"].items(), ("usual", sp["usual"])]:
+            if len(texts) != len(sp["leads"]) or any(t is not None and len(t) != 100 for t in texts):
+                raise SchemaError(f"board.spread.{name}: one text of 100 characters, or None, per lead time")
     if board["param"] not in config.PARAMS or board["region"] not in config.REGIONS:
         raise SchemaError("board: unknown param or region")
     for m in board["models"]:
@@ -721,9 +757,16 @@ def validate_rain_board(board: Mapping[str, Any]) -> None:
 def validate_manifest(manifest: Mapping[str, Any]) -> None:
     """Structural check of a manifest object."""
     _need_keys(manifest, _MANIFEST_KEYS, "manifest")
-    extra = set(manifest) - set(_MANIFEST_KEYS)
+    extra = set(manifest) - set(_MANIFEST_KEYS) - set(_MANIFEST_OPTIONAL)
     if extra:
         raise SchemaError(f"manifest: unexpected keys {sorted(extra)}")
+    if "graphics" in manifest:
+        g = manifest["graphics"]
+        _need_keys(g, ManifestGraphics.__annotations__, "manifest.graphics")
+        if not re.fullmatch(r"graphics/[0-9a-f]{%d}" % DIGEST_CHARS, g["dir"]):
+            raise SchemaError(f"manifest.graphics: bad folder name {g['dir']!r}")
+        for d in g["days"]:
+            _need_keys(d, ManifestDay.__annotations__, "manifest.graphics.days[]")
     _need_keys(manifest["default"], ManifestDefault.__annotations__, "manifest.default")
     for b in manifest["boards"]:
         _need_keys(b, ManifestBoard.__annotations__, "manifest.boards[]")

@@ -261,7 +261,7 @@ def test_demo_board_common_sample_recomputed_from_pairs(world):
 
 def test_activity_duckdb_matches_pandas(world):
     """Independent route: the DuckDB activity equals metrics.activity_ratio on the same cases."""
-    act, _, _ = json_export.pairs_numbers(NOW, world, min_cases=3)
+    act = json_export.pairs_numbers(NOW, world, min_cases=3)[0]
     pairs = io.read_pairs(io.list_pairs_runs(world), world)
     p = pairs.loc[aggregate.homogeneous_mask(pairs)]
     checked = 0
@@ -280,7 +280,7 @@ def test_activity_duckdb_matches_pandas(world):
 
 def test_usual_duckdb_matches_pandas(world):
     """Independent route for the yardstick "without a forecast": each station's mean over the other days, in pandas."""
-    _, _, usual = json_export.pairs_numbers(NOW, world, min_cases=3)
+    usual = json_export.pairs_numbers(NOW, world, min_cases=3)[2]
     pairs = io.read_pairs(io.list_pairs_runs(world), world)
     p = pairs.loc[aggregate.homogeneous_mask(pairs)].drop_duplicates(["run_init", "lead_h", "station_id", "variable"])
     checked = 0
@@ -303,6 +303,32 @@ def test_usual_duckdb_matches_pandas(world):
         for day, (n, total) in want.items():
             assert got.loc[day, "n"] == n and got.loc[day, "sum_abs_e"] == pytest.approx(total, abs=0.051 * n)
             checked += n
+    assert checked > 50
+
+
+def test_miss_sizes_match_pandas(world):
+    """The sizes of the misses that the simple view's dots stand for (25 Dec 2026), counted by DuckDB per run date,
+    against pandas on the cases of the scores (aggregate.homogeneous_mask); and their number and close share against the
+    daily sums."""
+    misses = json_export.pairs_numbers(NOW, world, min_cases=3)[3]
+    pairs = io.read_pairs(io.list_pairs_runs(world), world)
+    p = pairs.loc[aggregate.homogeneous_mask(pairs)]
+    sums = io.read_daily_sums(*aggregate.date_span(NOW, 30), world)
+    sums = sums.assign(date=pd.to_datetime(sums["date"]).dt.date)
+    checked = 0
+    for var, lead, region, model in (("t2m", 24, "global", "ifs025"), ("wspd10", 120, "europe", "gfs025"), ("mslp", 240, "global", "aifs_single")):
+        dates = aggregate.lead_window(0, lead, 30, NOW)
+        q = p.loc[(p["lead_h"] == lead) & (p["variable"] == var) & (p["run_hour"] == 0) & (p["model"] == model) &
+                  p["run_init"].dt.date.isin(dates) & (p["is_europe"] | (region == "global"))]
+        e = np.rint(10 * (q["fc_corr"].astype(float).round(1) - q["obs"].astype(float).round(1))).astype(int)
+        got = misses.total(variable=var, run_hour=0, lead_h=lead, model=model, region=region, dates=dates)
+        want = np.bincount(e.clip(-200, 200) + 200, minlength=401)
+        assert len(q) and (got == want).all()
+        s = sums.loc[(sums["variable"] == var) & (sums["run_hour"].astype(int) == 0) & (sums["lead_h"].astype(int) == lead) &
+                     (sums["model"] == model) & (sums["region"] == region) & sums["date"].isin(dates)]
+        near = round(10 * config.PARAMS[var].close)
+        assert (int(got.sum()), int(got[200 - near:201 + near].sum())) == (int(s["n"].sum()), int(s["n_close"].sum()))
+        checked += len(q)
     assert checked > 50
 
 
@@ -359,8 +385,10 @@ def test_pairs_numbers_same_in_one_or_four_lead_ranges(world):
     activity to 1e-12 (DuckDB's parallel stddev sums in a different order: differences near 1e-15)."""
     ka = ["win", "run_hour", "variable", "lead_h", "model", "region"]
     kq = ["win", "run_hour", "variable", "region"]
-    a1, q1, u1 = json_export.pairs_numbers(NOW, world, min_cases=2, lead_chunks_n=1)
-    a4, q4, u4 = json_export.pairs_numbers(NOW, world, min_cases=2, lead_chunks_n=4)
+    a1, q1, u1, m1 = json_export.pairs_numbers(NOW, world, min_cases=2, lead_chunks_n=1)
+    a4, q4, u4, m4 = json_export.pairs_numbers(NOW, world, min_cases=2, lead_chunks_n=4)
+    assert m1._c and m1._c.keys() == m4._c.keys()
+    assert all(m1._c[k].keys() == m4._c[k].keys() and all((m1._c[k][d] == m4._c[k][d]).all() for d in m1._c[k]) for k in m1._c)
     ku = ["win", "run_hour", "variable", "lead_h", "region", "date"]
     assert len(u1)
     pd.testing.assert_frame_equal(u1.sort_values(ku).reset_index(drop=True), u4.sort_values(ku).reset_index(drop=True),
