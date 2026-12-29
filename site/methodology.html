@@ -68,7 +68,17 @@
     <li><strong>Rain is always a pair.</strong> Of the station days with at least 1 mm (or 10 mm), how many the model had forecast; and of the station days it forecast that much, on how many it came. With the hits a, false alarms b and misses c of the rain boards: a / (a + c) and a / (a + b). Someone who forecasts rain every day gets 100 on the first, so neither number stands alone. The models are listed by ETS, which counts both. Under 25 station days with that much rain, no numbers are given.</li>
     <li><strong>The bracket,</strong> no clear difference: the models are sorted by the number shown (rain: ETS). The bracket holds the first model and the next ones as long as the 95&nbsp;% interval of their paired difference from the first includes zero, from the same bootstrap as the ranking. A model that prints the same number as the last one in the bracket is put in it too. Below the bracket we make no claim: two neighbours there can be just as hard to tell apart. With station checks on fewer than 10 days there is no bracket and no model is called closest, because the interval is too narrow on so few days: of six equal models in a simulation, this test put one alone in front in 30&nbsp;% of cases with 5 days, 6&nbsp;% with 10 and 1&nbsp;% with 19. The 10 is our own choice.</li>
     <li><strong>Without a forecast,</strong> the dashed line: what one gets by always giving each station's own average of the window's other days at the same hour. A station needs at least 10 such days, and the line is drawn only where those stations hold at least 60 % of the station checks. It is a strict line, because nobody knows that average beforehand. A model that falls to it comes close no more often than that average, though it can still follow the changes of the weather. For rain it is the share of station days with that much rain, which is how often a forecast of rain on every day comes true, and any other guess that knows nothing of the weather.</li>
-    <li><strong>Clearly better than having no forecast</strong> means at least 3 of 100 more than the dashed line, counted on the whole numbers shown. Where only some of the models that show no clear difference are, the page names and brackets only those. The number of days ahead that a model beats having no forecast is the last such day before two days in a row without one. One weak day does not end it, because with few days of checks a single day can be chance. A day ahead with checks on fewer than 10 days does not count. This is about the share of close forecasts only: on a few of the later days a model is over the line and its average miss is still larger than without a forecast. The 3 is our own choice.</li>
+    <li><strong>Clearly better than having no forecast</strong> means at least 3 of 100 more than the dashed line, counted on the whole numbers shown. Where only some of the models that show no clear difference are, the page names and brackets only those. The number of days ahead that a model beats having no forecast is the last such day before two days in a row without one. One weak day does not end it, because with few days of checks a single day can be chance. A day ahead with checks on fewer than 10 days does not count. The count starts at 1 day ahead; where there is no dashed line for that day yet, the page says that it is too early to say. This is about the share of close forecasts only: on a few of the later days a model is over the line and its average miss is still larger than without a forecast. The 3 is our own choice.</li>
+  </ul>
+
+  <h3>The pictures</h3>
+  <ul>
+    <li><strong>One day on the globe:</strong> the newest day whose reports are in, and what one model had forecast for it 1 to 10 days before. A spike is a station where the forecast was off by more than the limit above; its length grows with the miss, up to a largest length. Every station counts in the sentence below the globe, but only as many are drawn as fit, chosen by position and never by how wrong they were. One day is an example. It has its own numbers, which differ from the list beside it, because the list counts all days.</li>
+    <li><strong>The dots</strong> stand for all station checks of a model: a hundred misses at evenly spaced ranks of all its misses, so exactly as many lie within the limit as the number beside them says. They are placed in steps of 0.2&nbsp;&#176;C, hPa or m/s near the middle and 0.5 farther out; the farthest stand at the edge.</li>
+    <li><strong>The lines</strong> are the same day as on the globe, one line per station, at most 1,600 of them picked by chance. Where a run is missing the line goes straight to the next one, and the row says so.</li>
+    <li><strong>The table of one town</strong> shows every model at one station. A town stands for the nearest station within 30&nbsp;km that reported. The model on top was within the limit from the most days before on, without a break. One town on one day is also luck, so this is not a ranking.</li>
+    <li><strong>The bars by days ahead</strong> count the same hundred misses: too low, within the limit, too high.</li>
+    <li><strong>Rain on the globe and in the table:</strong> red where rain was forecast and did not come, blue where it came without a forecast.</li>
   </ul>
 
   <h2 id="truth">Truth sources</h2>
@@ -258,6 +268,8 @@
     <li><strong>METAR:</strong> NOAA Aviation Weather Center, public domain. NOAA does not endorse this site; values shown are modified data, not official.</li>
     <li><strong>METAR archive:</strong> Iowa Environmental Mesonet, Iowa State University.</li>
   </ul>
+  <h3>Coastlines</h3>
+  <p>Made with Natural Earth, public domain, simplified.</p>
   <h3>The scores</h3>
   <p>The score tables on this site are published under CC BY 4.0.</p>
 
@@ -271,6 +283,7 @@
       <tr><td>1</td><td>23 December 2026: availability is judged per report type, only at the times our archive holds it. Before, SYNOP stations were judged on days before our SYNOP archive began and most failed; the past 31 days were scored again.</td></tr>
       <tr><td>1</td><td>24 December 2026: GEM GDPS was labelled physics-based only. It has been guided by the AI model GEML since 26 May 2026, so the label and the break log now say so. No score changes.</td></tr>
       <tr><td>1</td><td>24 December 2026: a simple view in plain words beside the detailed one, with its own numbers on every board: the share of close forecasts, the two rain shares, what one gets without a forecast, and which models show no clear difference. No change to the scores or the ranking.</td></tr>
+      <tr><td>1</td><td>29 December 2026: pictures in the simple view, as described under The pictures. They show the same checks. No change to the scores or the ranking. The same day a wrong sentence was corrected: where the line without a forecast existed for the farthest days only, the page said that no model was better on even one day (wind in Europe). It now says that it is too early to say.</td></tr>
     </tbody>
   </table>
 </main>

@@ -613,6 +613,7 @@
 
   function renderStatus() {
     $('updated').textContent = 'Updated ' + ago(M.generated_at, Date.now()) + (S.view === 'simple' ? '' : ' (' + fmtUpdated(M.generated_at) + ')') + '.';
+    $('s-about').textContent = $('intro').textContent + ' ' + $('updated').textContent;
     const st = M.latest_runs.find((x) => parseUtc(x.run_init).getUTCHours() === S.run);
     if (!st) { $('status').textContent = 'No ' + pad2(S.run) + ' UTC run yet.'; return; }
     const waiting = st.models_expected.filter((m) => !st.models_in.includes(m)).map((m) => model(m).name);
@@ -622,11 +623,13 @@
 
   /* ---------------------------------------------------------------- data */
 
-  async function getJson(url, opts) {
+  async function get(url, opts) {
     const r = await fetch(url, opts);
     if (!r.ok) throw new Error(url + ': HTTP ' + r.status);
-    return r.json();
+    return r;
   }
+  const getJson = async (url, opts) => (await get(url, opts)).json();
+  const renew = async () => { M = await getJson('data/manifest.json', { cache: 'no-cache' }); };
 
   const findBoard = (p, run) => M.boards.find((b) => b.param === p && b.region === S.r && b.run_hour === run && b.window === S.w);
 
@@ -649,7 +652,7 @@
       return await fetchBoard(e.file);
     } catch (err) {
       if (!/HTTP 404$/.test(err.message)) throw err;
-      M = await getJson('data/manifest.json', { cache: 'no-cache' });
+      await renew();
       const e2 = findBoard(p, run);
       if (!e2) return null;
       return fetchBoard(e2.file);
@@ -1515,14 +1518,14 @@
     const first = location.hash.slice(1);
     const section = first && !first.includes('=') ? first : '';
     try {
-      M = await getJson('data/manifest.json', { cache: 'no-cache' });
+      await renew();
     } catch (err) {
       $('updated').textContent = 'Could not load the data: ' + err.message;
       return;
     }
     readState();
     buildControls();
-    if (Simple) Simple.init({ el, sv, S, set, M: () => M, model, param, board: loadBoard, here, hash: (changes) => hashOf({ ...S, ...changes }) });
+    if (Simple) Simple.init({ el, sv, S, set, M: () => M, model, param, board: loadBoard, here, getJson, getText: async (url) => (await get(url)).text(), renew, hash: (changes) => hashOf({ ...S, ...changes }) });
     writeState();
     window.addEventListener('hashchange', () => {
       if (!location.hash.includes('=')) { goTo(location.hash.slice(1), true); return; }

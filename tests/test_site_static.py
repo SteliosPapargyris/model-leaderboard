@@ -33,7 +33,9 @@ from mlb import config, schema  # noqa: E402
 
 SITE = ROOT / "site"
 FIXTURES = SITE / "fixtures"
-PAGE_FILES = ("index.html", "app.js", "simple.js", "style.css", "methodology.html", "favicon.svg")
+SCRIPTS = ("app.js", "simple.js", "graphics.js", "stations.js")
+COASTS = ("land.txt", "land-near.txt", "land-greece.txt")
+PAGE_FILES = ("index.html", *SCRIPTS, *COASTS, "style.css", "methodology.html", "favicon.svg")
 SYNTHETIC_NOTE = "Development fixture: every number on this board is synthetic, not a result."
 GENERATED_AT = datetime(2026, 12, 20, 9, 14, tzinfo=timezone.utc)
 
@@ -564,6 +566,11 @@ def test_simple_js_numbers_known_answers() -> None:
                    "{leads: L, shared_days: L.map((h) => (k === 3 && h > 72 ? 9 : 10)), usual: {close_share: L.map(() => 0.5)}, models: []}, t2m, M('x', v.map((n) => n / 100), [], "
                    "{runs: L, in_sample: L}))))([24, 48, 72, 96, 120, 144])") == [
         {"last": 3, "of": 6}, {"last": 0, "of": 6}, {"last": 1, "of": 6}, {"last": 3, "of": 3}]
+    # the count starts at day 1: a line for the last day only (wind in Europe, 29 Dec 2026), or from day 2 on, gives no
+    # answer, never "not even one day"; a line that ends after day 2 ends the count there
+    assert _simple("...[[null, null, null, 0.7], [null, 0.5, 0.5, 0.5], [0.5, 0.5, null, 0.9]].map((line) => A.reach({leads: [24, 48, 72, 96], "
+                   "shared_days: [15, 14, 13, 20], usual: {close_share: line}, models: []}, t2m, M('x', [0.8, 0.7, 0.6, 0.6], [], {runs: [9, 9, 9, 9], in_sample: [1, 1, 1, 1]})))") == [
+        None, None, {"last": 2, "of": 2}]
     # rain, line 33: ifs025 72 and 70 -> both days; gfs025 75, then 34, under 33 + 3 -> 1
     assert _simple("A.reach(R, rain, R.models[1]), A.reach(R, rain, R.models[0])") == [{"last": 2, "of": 2}, {"last": 1, "of": 2}]
 
@@ -571,19 +578,18 @@ def test_simple_js_numbers_known_answers() -> None:
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_simple_js_sentences_known_answers() -> None:
     """The answer over the list and its short form in the list by kind of weather, for each thing a board can allow to say
-    (24 Dec 2026). A model is called closest only where its group number sets it apart."""
+    (24 Dec 2026). A model is called closest only where its group number sets it apart. Since 25 Dec 2026 the answer names
+    only the numbers of the models it names: the others stand in the list beside it."""
     says = "((b, W, i) => { const v = A.verdict(b, W, i, ids); return [v.state, A.answer({b, W, i, close: 2, ...v}).map((x) => x.b || x).join('')" \
            ".replace(/\\u00a0/g, ' '), A.brief(v).ids || A.brief(v).text]; })"
     out = _simple(f"...[1, 2, 3, 4].map((i) => {says}(T, t2m, i)), ...[0, 1].map((i) => {says}(R, rain, i)), ...[0, 1].map((i) => {says}(R, rain10, i))")
     near = "were within 2 °C of the measured temperature."
     assert out == [
-        ["top", f"ECMWF AIFS came closest: of 100 forecasts, 79 {near} For comparison, ECMWF IFS had 73 and GFS 66. Without a forecast it would be 48.",
-         ["aifs_single"]],
-        ["top", f"ECMWF AIFS, GFS and GEM came closest, with no clear difference between them: of 100 forecasts, 60 to 62 {near} "
-                "For comparison, ECMWF IFS had 50. Without a forecast it would be 48.", ["aifs_single", "gfs025", "gdps"]],
+        ["top", f"ECMWF AIFS came closest: of 100 forecasts, 79 {near}", ["aifs_single"]],
+        ["top", f"ECMWF AIFS, GFS and GEM came closest, with no clear difference between them: of 100 forecasts, 60 to 62 {near}",
+         ["aifs_single", "gfs025", "gdps"]],
         ["same", f"No clear difference between the 4 models yet: of 100 forecasts, 52 to 55 {near}", "no clear difference between the 4 models"],
-        ["early", f"Too early to say which model came closest: only 9 days so far. Of 100 forecasts, 40 to 60 {near} Without a forecast "
-                  "it would be 48.", "too early to say"],
+        ["early", f"Too early to say which model came closest: only 9 days so far. Of 100 forecasts, 40 to 60 {near}", "too early to say"],
         ["same", "No clear difference between the 2 models yet: of 100 rain forecasts, 72 and 75 came true, and of 100 rainy days, "
                  "91 and 86 were forecast.", "no clear difference between the 2 models"],
         ["top", "ECMWF IFS did best: of 100 rain forecasts, 70 came true, and of 100 rainy days, 90 were forecast.", ["ifs025"]],
@@ -602,11 +608,10 @@ def test_simple_js_sentences_known_answers() -> None:
                  "The average gets 48.", "no model clearly better than having no forecast"],
         ["line", f"No model did better than simply taking the average temperature of these weeks: of 100 forecasts, 45 and 40 {near} "
                  "The average gets 48.", "no model clearly better than having no forecast"],
-        ["early", f"Too early to say which model came closest: only 9 days so far. Of 100 forecasts, 45 and 40 {near} Without a "
-                  "forecast it would be 48.", "too early to say"],
+        ["early", f"Too early to say which model came closest: only 9 days so far. Of 100 forecasts, 45 and 40 {near}", "too early to say"],
         ["none", "Too early to say: no model has enough days yet.", "too early to say"],
         ["few", f"Only ECMWF AIFS did clearly better than simply taking the average temperature of these weeks: of 100 forecasts, 62 {near} "
-                "The average gets 59. For comparison, GFS had 61 and ECMWF IFS 50.", ["aifs_single"]],
+                "The average gets 59.", ["aifs_single"]],
         ["line", "No model was clearly better than a guess: of 100 rain forecasts, 34 came true, and of 100 rainy days, 91 and 86 were "
                  "forecast. Always saying rain gets 33.", "no model clearly better than having no forecast"]]
     # the bracket holds the models the answer names, two or more: one here, three, all four, none on too few days, one of three
@@ -638,8 +643,9 @@ def test_simple_js_sentences_known_answers() -> None:
         "all 4 days we check, for every model.", "all 4 days for a, and 2 days for b.", "all 4 days for a, and 1 day for b and d; the others lie in between.",
         "3 days for every model.", "3 days for a, and not even one for b; the others lie in between.", "not even one day, for any model.",
         "all 4 days we check, for every model.", "all 4 days for a, and 3 days for the other 5.", "2 days for a, and 1 day for the other 5.",
-        # b ends after 3 days, as ICON does after 7: it lasts its own days, not "all" of them
-        "all 4 days for a, and 2 days for c; the others lie in between.", "all 4 days for a, and 3 days for b.", "the 1 day we check, for every model.",
+        # b can be checked on 3 days only, as AIGFS on 29 Dec 2026, and was better on each: no bad result
+        "all 4 days for a, and 2 days for c. For b only 3 days can be checked, and it was better on all of them.",
+        "all 4 days we check, for a. For b only 3 days can be checked, and it was better on all of them.", "the 1 day we check, for every model.",
         "too early to say. The stations do not have enough days yet to know what no forecast would get.",
         "too early to say, only 3 to 5 days so far.", "too early to say, only 5 days so far."]
 
@@ -870,15 +876,23 @@ def test_page_budgets_and_rules() -> None:
 
     24 Dec 2026: the simple view is a second page in the same files, with its own script (simple.js, up to 36 KiB), so
     app.js, which holds the view switch, goes to 90 KiB and HTML and CSS to 38 KiB. What a reader downloads is the
-    packed size: all four files together stay under 60 KiB."""
+    packed size: all four files together stay under 60 KiB.
+
+    25 Dec 2026: the simple view opens with drawings of its own (a globe, piles of dots, lines, a grid) instead of a
+    library: graphics.js up to 48 KiB and stations.js up to 36 KiB, with 52 KiB for simple.js (29 Dec: bars by days ahead) and 48 KiB for HTML and CSS.
+    Packed, the page and its scripts stay under 92 KiB and the coastline of the first picture under 16 KiB; the two finer
+    coastlines are read only when the picture comes closer."""
     sizes = {f: (SITE / f).stat().st_size for f in PAGE_FILES}
-    assert sizes["app.js"] <= 90 * 1024, sizes
-    assert sizes["simple.js"] <= 36 * 1024, sizes
-    assert sizes["index.html"] + sizes["style.css"] <= 38 * 1024, sizes
-    packed = sum(len(gzip.compress((SITE / f).read_bytes())) for f in ("index.html", "app.js", "simple.js", "style.css"))
-    assert packed <= 60 * 1024, packed
+    for f, most in (("app.js", 90), ("simple.js", 52), ("graphics.js", 48), ("stations.js", 36)):
+        assert sizes[f] <= most * 1024, sizes
+    assert sizes["index.html"] + sizes["style.css"] <= 48 * 1024, sizes
+    packed = {f: len(gzip.compress((SITE / f).read_bytes())) for f in PAGE_FILES}
+    assert sum(packed[f] for f in ("index.html", *SCRIPTS, "style.css")) <= 92 * 1024, packed
+    assert packed["land.txt"] <= 16 * 1024 and packed["land-near.txt"] + packed["land-greece.txt"] <= 50 * 1024, packed
     js = (SITE / "app.js").read_text()
-    for f in ("app.js", "simple.js"):
+    page = (SITE / "index.html").read_text()
+    assert [f for f in re.findall(r'<script src="([^"]+)" defer></script>', page)] == ["graphics.js", "stations.js", "simple.js", "app.js"]
+    for f in SCRIPTS:
         for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
             assert banned not in (SITE / f).read_text(), (f, banned)
     css = re.sub(r"/\*.*?\*/", "", (SITE / "style.css").read_text(), flags=re.S)

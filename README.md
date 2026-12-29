@@ -29,7 +29,8 @@ mlb/obs/           stations (catalogue), dem (station heights from a DEM), synop
                    metar_iem, poll, backfill, qc (per report), select (report choice)
 mlb/score/         match (pairs + case QC), qc, aggregate (daily sums, windows), rank, metrics, bootstrap, rain
 mlb/export/        json_export (boards, manifest), rain_board, bundle (site_build), summary (`show`)
-site/              static page: app.js (state, data, detailed view), simple.js (simple view), methodology.html;
+site/              static page: app.js (state, data, detailed view), simple.js (simple view), stations.js and
+                   graphics.js (its pictures), land*.txt (coastlines, made by tools/coastline.py), methodology.html;
                    fixtures/ holds synthetic boards for the tests
 tests/             pytest; fixtures/ holds real GRIB, BUFR and listing excerpts
 docs/STATUS.md     what runs, what was measured, what is open

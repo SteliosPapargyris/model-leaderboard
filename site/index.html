@@ -20,35 +20,69 @@
       <a href="methodology.html">How it works</a>
       <a href="methodology.html#credits">Data credits</a>
     </nav>
+    <nav id="views" class="views" aria-label="View" hidden><span class="vword">View: </span><a id="v-simple" href="#view=simple">Simple</a> <span aria-hidden="true">|</span> <a id="v-detailed" href="#view=detailed">Detailed</a></nav>
   </div>
 </header>
 
 <main class="wrap">
-  <h1>Weather models checked against weather stations</h1>
-  <p class="meta" id="intro"></p>
-  <p class="meta"><span id="updated">Loading&#8230;</span></p>
-  <nav id="views" class="views" aria-label="View" hidden>View: <a id="v-simple" href="#view=simple">Simple</a> <span aria-hidden="true">|</span> <a id="v-detailed" href="#view=detailed">Detailed</a></nav>
+  <h1 class="dview">Weather models checked against weather stations</h1>
+  <h1 class="sview">Which weather model comes closest?</h1>
+  <p class="meta dview" id="intro"></p>
+  <p class="meta" id="load"><span id="updated">Loading&#8230;</span></p>
   <p id="view-said" class="vh" role="status"></p>
   <p id="board-msg" class="msg" role="alert"></p>
 
   <div id="simple" class="sview">
   <div class="controls">
     <div class="mlist" role="group" aria-label="What to show">
-    <label>Weather <select id="s-w"></select></label>
-    <label>Place <select id="s-r"></select></label>
-    <label>Days ahead <select id="s-d"></select></label>
+    <label><span>Weather</span> <select id="s-w"></select></label>
+    <label><span>Place</span> <select id="s-r"></select></label>
+    <fieldset class="days"><legend>Days ahead</legend><div class="dline"><div id="s-d"></div><button type="button" id="s-play" class="play">Play</button></div></fieldset>
     </div>
   </div>
+  <div class="first">
   <section id="s-now" aria-labelledby="s-title" hidden>
     <h2 id="s-title" tabindex="-1"></h2>
     <p id="s-answer" class="answer"></p>
-    <p class="meta"><span id="s-hour">Checked once a day, at <span id="s-at"></span>. <span class="go"><a id="s-other" href="#s-now"></a>. </span></span><span id="s-basis"></span></p>
+  </section>
+  <figure id="s-map" class="smap" hidden>
+    <div class="mhead">
+      <label class="mmodel"><span class="vh">Model on the map</span><select id="m-model"></select></label>
+      <p id="m-day" class="mday"></p>
+      <p class="meta" id="m-when"></p>
+    </div>
+    <div class="mbox"><canvas id="m-globe" class="globe" tabindex="0" role="img" aria-labelledby="m-day m-when" aria-describedby="m-said"></canvas>
+    <button type="button" id="m-whole" class="play" hidden></button></div>
+    <figcaption>
+      <p id="m-key" class="mkey"></p>
+      <p id="m-said" class="meta"></p>
+    </figcaption>
+  </figure>
+  <section id="s-rank" aria-label="The models in order" hidden>
     <div id="s-list" class="slist" role="table" aria-labelledby="s-title"></div>
     <p id="s-not" class="meta"></p>
-    <div id="s-read">
-      <h3>How to read this</h3>
-      <ul id="s-how" class="show"></ul>
+    <p class="meta"><span id="s-hour">Checked once a day, at <span id="s-at"></span>. <span class="go"><a id="s-other" href="#s-now"></a>. </span></span><span id="s-basis"></span></p>
+  </section>
+  </div>
+  <section id="s-town" aria-labelledby="t-title" hidden>
+    <h2 id="t-title"></h2>
+    <p class="tline"><label><span class="vh">Town</span><select id="t-place"></select></label> <span id="t-said"></span></p>
+    <div class="second">
+    <figure id="t-day">
+      <div id="t-ends" class="ends" aria-hidden="true"></div>
+      <canvas id="t-lines" class="lines" role="img"></canvas>
+      <figcaption id="t-key" class="meta"></figcaption>
+    </figure>
+    <div id="t-who">
+      <h3 id="w-title"></h3>
+      <table id="w-grid" class="who" aria-labelledby="w-title"></table>
+      <p id="w-key" class="meta"></p>
     </div>
+    </div>
+  </section>
+  <section id="s-read">
+    <h2>How to read this</h2>
+    <ul id="s-how" class="show"></ul>
   </section>
   <section id="s-ahead" aria-labelledby="s-ahead-title" hidden>
     <h2 id="s-ahead-title"></h2>
@@ -62,6 +96,7 @@
     <table class="kinds" aria-labelledby="s-kinds-title"><tbody id="s-kinds-rows"></tbody></table>
   </section>
   <p class="more"><a id="s-more" href="#view=detailed">Detailed view: all scores and hours</a></p>
+  <p class="meta" id="s-about"></p>
   </div>
 
   <div id="detailed" class="dview">
@@ -168,6 +203,8 @@
   </div>
 </footer>
 <noscript><p class="msg wrap">This page needs JavaScript to draw the chart and tables. The <a href="methodology.html">methodology page</a> works without it.</p></noscript>
+<script src="graphics.js" defer></script>
+<script src="stations.js" defer></script>
 <script src="simple.js" defer></script>
 <script src="app.js" defer></script>
 </body>
