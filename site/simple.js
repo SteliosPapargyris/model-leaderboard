@@ -327,7 +327,7 @@
     $('s-play').addEventListener('click', play);
     $('s-other').addEventListener('click', otherHour);
     $('s-list').addEventListener('click', (e) => { const r = e.target.closest('[data-m]'); if (r && r.dataset.m) toGlobe(r.dataset.m); });
-    Day.init({ el: X.el, sv: X.sv, M: X.M, getJson: X.getJson, getText: X.getText, renew: X.renew, name: nameOf, pick: toGlobe, day: toDay,
+    Day.init({ el: X.el, sv: X.sv, M: X.M, getJson: X.getJson, getText: X.getText, renew: X.renew, name: nameOf, pick: toGlobe, day: toDay, mark,
       order: (list) => list.slice().sort((a, z) => rankOf(a) - rankOf(z)) });
   }
 
@@ -496,6 +496,7 @@
   /** The reader wants this model on the globe. */
   function toGlobe(id) {
     chosen = id;
+    Day.misses();
     if (drawn) globe(drawn[0], 500);
   }
 

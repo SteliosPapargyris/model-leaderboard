@@ -49,13 +49,20 @@
     <div class="mhead">
       <label class="mmodel"><span class="vh">Model on the map</span><select id="m-model"></select></label>
       <p id="m-day" class="mday"></p>
+      <div id="m-mode" class="days mmode" role="radiogroup" aria-label="On the map" hidden>
+        <label><input type="radio" name="m-mode" value="misses" checked><span>Misses</span></label>
+        <label><input type="radio" name="m-mode" value="best"><span>Best by region</span></label>
+      </div>
       <p class="meta" id="m-when"></p>
     </div>
     <div class="mbox"><canvas id="m-globe" class="globe" tabindex="0" role="img" aria-labelledby="m-day m-when" aria-describedby="m-said"></canvas>
+    <div class="mzoom" role="group" aria-label="Zoom"><button type="button" class="step" id="m-in" aria-label="Closer" title="Closer">+</button><button type="button" class="step" id="m-out" aria-label="Farther" title="Farther">&minus;</button></div>
     <button type="button" id="m-whole" class="play" hidden></button></div>
     <figcaption>
       <p id="m-key" class="mkey"></p>
       <p id="m-said" class="meta"></p>
+      <p id="m-area" class="marea" role="status"></p>
+      <p id="m-hand" class="meta"></p>
     </figcaption>
   </figure>
   <section id="s-rank" aria-label="The models in order" hidden>

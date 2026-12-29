@@ -881,9 +881,12 @@ def test_page_budgets_and_rules() -> None:
     25 Dec 2026: the simple view opens with drawings of its own (a globe, piles of dots, lines, a grid) instead of a
     library: graphics.js up to 48 KiB and stations.js up to 36 KiB, with 52 KiB for simple.js (29 Dec: bars by days ahead) and 48 KiB for HTML and CSS.
     Packed, the page and its scripts stay under 92 KiB and the coastline of the first picture under 16 KiB; the two finer
-    coastlines are read only when the picture comes closer."""
+    coastlines are read only when the picture comes closer.
+
+    29 Dec 2026: the globe zooms by wheel, swipe, fingers, buttons and keys, and shows the best model of every region:
+    graphics.js up to 60 KiB and stations.js up to 42 KiB. The packed limit stays."""
     sizes = {f: (SITE / f).stat().st_size for f in PAGE_FILES}
-    for f, most in (("app.js", 90), ("simple.js", 52), ("graphics.js", 48), ("stations.js", 36)):
+    for f, most in (("app.js", 90), ("simple.js", 52), ("graphics.js", 60), ("stations.js", 42)):
         assert sizes[f] <= most * 1024, sizes
     assert sizes["index.html"] + sizes["style.css"] <= 48 * 1024, sizes
     packed = {f: len(gzip.compress((SITE / f).read_bytes())) for f in PAGE_FILES}

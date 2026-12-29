@@ -14,6 +14,7 @@
   --b1: #86b8f2; --b2: #5b9eeb; --b3: #2370cd; --b4: #1757ac; --n: #eceef1;
   --r1: #f4a19b; --r2: #ec7a72; --r3: #df4f4b; --r4: #b02a2b; --dark-ink: #0e1620;
   --low: #0969da; --high: #cf222e; --near: #7b838b; --mid: #c6ccd2; --land: #eceef0; --coast: #b9c0c7;
+  --m1: #00957a; --m2: #e9a800; --m3: #5a3fc0; --m4: #dc62b6; --m0: #5d656d;
   font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 @media screen and (prefers-color-scheme: dark) {
@@ -24,6 +25,7 @@
     --better: #84b9f3; --worse: #f49a94; --mark: #a88330; --n: #2a3038; --track: #2a3038;
     --b1: #1757ac; --b2: #2370cd; --b3: #6aabf1; --b4: #b6d5f8; --r1: #b02a2b; --r2: #df4f4b; --r3: #f49a94; --r4: #fbd0cd;
     --low: #4a9bf5; --high: #f4625c; --near: #7f8a96; --mid: #505a65; --land: #262c34; --coast: #4a535e;
+    --m1: #008f7a; --m2: #c98f00; --m3: #7a5fe6; --m4: #df6cba; --m0: #a3acb8;
   }
 }
 * { box-sizing: border-box; }
@@ -76,7 +78,10 @@ select { padding: 0 4px; }
 .step[aria-disabled="true"] { opacity: .4; cursor: default; }
 
 /* the simple view: the globe and the answer with its list side by side (25 Dec 2026). In it blue is too low and red too
-   high, in every picture, and colour means nothing else. */
+   high, in every picture. The regions of the best model have four colours of their own (--m1 to --m4: teal, amber, violet,
+   pink; validate_palette.js --pairs all on 29 Dec 2026 on #ffffff and #171b21: no fail, worst pair 9.3 and 10.2; amber is
+   under 3:1 on white, so the names stand on the regions and in the key), a dark grey for any other model and --mid for no
+   clear winner. */
 .sview { font-size: 15px; }
 h1.sview { font-size: 1.7rem; margin: 16px 0 0; }
 .sview .controls { margin-top: 8px; }
@@ -99,12 +104,26 @@ h1.sview { font-size: 1.7rem; margin: 16px 0 0; }
 #s-now .answer { font-size: 1.2em; line-height: 1.4; }
 .answer strong { font-weight: 650; }
 .smap { margin: 0; min-width: 0; }
-.mhead { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 12px; }
+.mhead { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; }
 .mday { margin: 0; font-size: 1.45rem; font-weight: 600; font-variant-numeric: tabular-nums; }
-.mhead .meta { grid-column: 1 / -1; }
+.mhead .meta { flex: 1 1 100%; }
 .mbox { position: relative; }
 .mbox .play { position: absolute; left: 0; bottom: 0; background: var(--bg); }
-.globe { display: block; width: 100%; margin: 0 auto; aspect-ratio: 1; touch-action: pan-y pinch-zoom; cursor: grab; user-select: none; -webkit-user-select: none; }
+.globe { display: block; width: 100%; margin: 0 auto; aspect-ratio: 1; touch-action: pan-y; cursor: grab; user-select: none; -webkit-user-select: none; }
+.globe:active { cursor: grabbing; }
+.mzoom { position: absolute; right: 0; top: 6px; display: flex; flex-direction: column; }
+.mzoom .step { width: 34px; height: 34px; font-size: 18px; line-height: 1; }
+.mzoom .step + .step { margin-top: -1px; }
+.mzoom .step:disabled { color: var(--ink-3); cursor: default; }
+.mmode { display: flex; width: max-content; max-width: 100%; border: 1px solid var(--line); margin: 0 0 0 auto; }
+.mmode label { flex: 0 1 auto; }
+.mmode span { padding: 0 11px; line-height: 28px; font-size: 14px; }
+.mkey .sq { display: inline-block; width: 12px; height: 12px; margin: 0 5px 0 0; vertical-align: -1px; }
+.sq.m0 { background: var(--m0); } .sq.m1 { background: var(--m1); } .sq.m2 { background: var(--m2); }
+.sq.m3 { background: var(--m3); } .sq.m4 { background: var(--m4); } .sq.mid { background: var(--mid); }
+.areas .mmodel { display: none; }
+.marea { margin: 6px 0; }
+.marea:empty { display: none; }
 .mkey, .smap .meta { margin: 0; }
 .mkey { color: var(--ink); }
 .mkey svg { vertical-align: -3px; margin: 0 3px 0 0; }
@@ -419,6 +438,9 @@ td.own { font-style: italic; color: var(--ink-2); }
   /* the menus right above say the same */
   #s-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .mmodel select { width: auto; }
+  .mmode { order: 3; width: 100%; margin: 8px 0 4px; }
+  .mmode label { flex: 1 1 0; }
+  .mmode span { line-height: 34px; }
   .srow { grid-template-columns: minmax(0, 1fr); padding-top: 7px; }
   .srow > .sname { grid-column: 1 / -1; }
   .srow.two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }

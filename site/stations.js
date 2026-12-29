@@ -2,6 +2,7 @@
  * model had forecast for it 1, 2 ... 10 days before. It stands on the globe (graphics.js); under it the same day as a
  * bundle of lines, one per station, and a table of every model at one town. One day is an example: the ranking beside it
  * rests on all the days.
+ * Since 29 Dec 2026 the globe can show the best model of every region instead, over all days (mlb/export/regions.py).
  * The files are in data/<folder of the manifest>/ (mlb/export/graphics.py). simple.js says which weather, place, model and
  * day. The functions above "the page" are pure; tests/test_page_graphics.py runs them in node. */
 (function () {
@@ -41,6 +42,12 @@
   // height of the picture for its width
   const VIEWS = { global: { lat: 12, tilt: 0, k: 1, high: 1 }, europe: { lon: 14, lat: 54.5, tilt: 42, k: 3.1, high: 0.88 },
     greece: { lon: 24.3, lat: 38.4, tilt: 42, k: 17, high: 0.82 } };
+  // how close a reader can come, and how far a picture of a part of the Earth can be moved
+  const REACH = { global: { max: 16 }, europe: { max: 16, lat: [32, 74], lon: [-28, 50] }, greece: { max: 70, lat: [33.5, 42.5], lon: [18.5, 30.5], zone: 'greece' } };
+  // The models that were in front in most regions in a test on one day of late December 2026 (103 of 113, temperature 3 days
+  // ahead) have a colour each, always the same one; the others share a dark grey, as a map holds no more colours that all readers can
+  // tell apart. Their names stand on the regions and in the key.
+  const HUES = { aifs_single: 'm1', geml: 'm2', ifs025: 'm3', cira_graphcast_gfs: 'm4' };
 
   /** The towns with a station among ids: [place, name]. A station stands for one town only. */
   function townsOf(V, ids, onSphere, towns = TOWNS) {
@@ -95,7 +102,18 @@
     return Math.abs(e) <= Math.round(10 * close) ? 'near' : e < 0 ? 'low' : 'high';
   }
 
-  const API = { TOWNS, GREEK, townsOf, ofHundred, rainMiss, rightFrom, sideOf };
+  /** The regions of one grid and lead time (regions_*.json, k its number) as [model or '', stations, {model: of 100}] per
+   *  region of cells.json, null where too few stations are; null altogether on too few days. */
+  function readRegions(f, grid, k, digit, tenths) {
+    const g = f.grids[grid];
+    if (!g || !g.stations[k]) return null;
+    const n = tenths(g.stations[k], 0);
+    const shares = f.models.filter((m) => g.share[m][k]).map((m) => [m, tenths(g.share[m][k], 0)]);
+    return Array.from(n, (x, i) => (x !== x ? null : [g.best[k][i] === ' ' ? '' : f.models[digit(g.best[k].charCodeAt(i))], Math.round(10 * x),
+      Object.fromEntries(shares.map(([m, v]) => [m, Math.round(v[i])]))]));
+  }
+
+  const API = { TOWNS, GREEK, townsOf, ofHundred, rainMiss, rightFrom, sideOf, readRegions };
   if (typeof module === 'object' && module.exports) { module.exports = API; return; }
 
   /* ---------------------------------------------------------------- the page */
@@ -114,10 +132,19 @@
   let picked = null; // a station the reader tapped: { dir, i }
   let lands = null;
   let lines = null; // the day as lines
+  let best = false; // the reader wants the best model of every region
+  let R = null; // the regions of the weather on the globe: { key, f, cells, held } or null
+  let shown = null; // those of the day that stands there: { far, near }, each { cells, rows, fill, name }
+  let area = null; // the region the reader chose: { near, i }
+  let flat = false; // the globe was last seen with regions, from above
 
   function init(ctx) {
     X = ctx;
-    globe = G.Globe($('m-globe'), { pick: tap, hover });
+    globe = G.Globe($('m-globe'), { pick: tap, hover, area: tapArea, moved });
+    $('m-in').addEventListener('click', () => { coast(true); globe.step(1.8); });
+    $('m-out').addEventListener('click', () => globe.step(1 / 1.8));
+    $('m-hand').textContent = matchMedia('(pointer: coarse)').matches ? 'Pinch to zoom, drag to turn.' : 'Swipe or scroll to zoom, drag to turn.';
+    for (const r of document.querySelectorAll('[name="m-mode"]')) r.addEventListener('change', () => mode(r.value === 'best'));
     $('m-model').addEventListener('change', (e) => X.pick(e.target.value));
     $('t-place').addEventListener('change', (e) => { const i = Number(e.target.value); choose(i, true); turnTo(i); });
     lines = G.Lines($('t-lines'), { day: X.day });
@@ -142,9 +169,9 @@
 
   /** The coastline of the whole globe; the finer ones once the picture comes closer. */
   function coast(fine) {
-    const get = (file, from) => X.getText(file).then((t) => { globe.land(G.readLand(t), from); });
+    const get = (file, from, zone) => X.getText(file).then((t) => { globe.land(G.readLand(t), from, zone); });
     if (!lands) lands = { whole: get('land.txt', 0) };
-    if (fine && !lands.fine) lands.fine = Promise.all([get('land-near.txt', 1.8), get('land-greece.txt', 9)]);
+    if (fine && !lands.fine) lands.fine = Promise.all([get('land-near.txt', 1.8), get('land-greece.txt', 9, 'greece')]);
     return Promise.all(Object.values(lands)).catch(() => { lands = null; }); // no coast is no reason for no stations
   }
 
@@ -242,6 +269,8 @@
       menuOfTowns(own);
     }
     menuOfModels();
+    await regions(my);
+    if (my !== turn) return false;
     keys();
     return true;
   }
@@ -253,14 +282,141 @@
     return V;
   }
 
-  /** The view of the chosen region. */
+  /** The view of the chosen region. Stations are seen from the side when the picture is close, so that the spikes stand; the
+   *  regions from above. */
+  const tilt = (k) => (onAreas() ? 0 : D.region === 'global' ? 42 * Math.min(1, Math.log(k) / Math.log(3.5)) : 42);
+  const start = () => { const { high, ...v } = VIEWS[D.region] || VIEWS.global; return { lon: mine().lon, ...v, tilt: tilt(v.k) }; };
   function home(move) {
-    const { high, ...v } = VIEWS[D.region] || VIEWS.global;
-    $('m-whole').hidden = true;
+    const { high } = VIEWS[D.region] || VIEWS.global;
+    const v = start();
     $('m-globe').style.aspectRatio = String(1 / high);
     globe.size();
     coast(v.k > 1);
-    globe.fly({ lon: mine().lon, ...v }, move ? 1200 : 0);
+    globe.limits({ min: v.k, tilt, ...REACH[D.region] });
+    globe.fly(v, move ? 1200 : 0);
+  }
+
+  /** The reader zoomed or moved the picture, or it stands after a flight. */
+  function moved() {
+    if (!D) return;
+    const v = globe.view;
+    const h = start();
+    if (v.k > 1.5) coast(true);
+    $('m-whole').hidden = v.k < h.k * 1.05 && Math.abs(v.lat - h.lat) < 6 && (D.region === 'global' || Math.abs(v.lon - h.lon) < 6);
+    $('m-whole').textContent = { europe: 'Back to all of Europe', greece: 'Back to all of Greece' }[D.region] || 'Back to the whole Earth';
+    $('m-in').disabled = v.k >= (REACH[D.region] || REACH.global).max * 0.999;
+    $('m-out').disabled = v.k <= h.k * 1.001;
+    if (onAreas()) {
+      if (area && area.near !== globe.close()) { area = null; globe.area(-1); }
+      wordsOfAreas();
+    }
+  }
+
+  /* ---------------------------------------------------------------- the best model of every region */
+
+  const onAreas = () => best && !!R;
+
+  /** The regions of the weather in D, read once the reader wants them. */
+  async function regions(my) {
+    const list = X.M().graphics.regions || [];
+    const have = list.some((x) => D.stem === x.param + '_' + String(x.run_hour).padStart(2, '0'));
+    $('m-mode').hidden = !have;
+    const key = D.key;
+    if (!have || !best) R = null;
+    else if (!R || R.key !== key) {
+      R = null;
+      const got = await Promise.all([read('cells.json'), read('regions_' + D.stem + '.json')]).catch(() => null);
+      if (my !== turn) return;
+      if (got) R = { key, f: got[1], ...inPlace(got[0]) };
+      else { best = false; document.querySelector('[name="m-mode"][value="misses"]').checked = true; }
+      area = null;
+      globe.area(-1);
+    }
+    if (!onAreas()) { globe.areas(null); shown = null; area = null; $('m-area').textContent = ''; }
+    $('s-map').classList.toggle('areas', onAreas());
+    if (flat !== onAreas()) globe.fly({ ...globe.view, tilt: tilt(globe.view.k) }, 0);
+    flat = onAreas();
+  }
+
+  /** The regions of both grids, and which of them hold a station of the place in the menu. */
+  function inPlace(C) {
+    const out = { cells: {}, held: {} };
+    for (const g of ['far', 'near']) {
+      out.cells[g] = G.readCells(C.grids[g]);
+      if (D.region === 'global') { out.held[g] = null; continue; }
+      out.held[g] = new Set(D.ids.map((i) => G.cellOf(out.cells[g], spots.V[3 * i], spots.V[3 * i + 1], spots.V[3 * i + 2])));
+    }
+    return out;
+  }
+
+  async function mode(on) {
+    best = on;
+    const my = turn;
+    if (!D) return;
+    await regions(my);
+    if (my !== turn) return;
+    keys();
+    day(D.at, 0);
+    moved();
+    X.mark();
+  }
+
+  /** The regions as they stand d days ahead. */
+  function drawAreas(d) {
+    const k = R.f.leads.indexOf(24 * d);
+    shown = {};
+    for (const g of ['far', 'near']) {
+      const all = k < 0 ? null : readRegions(R.f, g, k, G.digit, G.tenths);
+      const rows = R.cells[g].map((c, i) => (all && all[i] && (!R.held[g] || R.held[g].has(i)) ? all[i] : null));
+      shown[g] = { cells: R.cells[g], rows, fill: rows.map((r) => r && (r[0] ? HUES[r[0]] || 'm0' : 'mid')), name: rows.map((r) => (r && r[0] ? X.name(r[0]) : '')) };
+    }
+    shown.days = k < 0 ? 0 : R.f.days[k];
+    globe.areas(shown);
+    $('m-day').textContent = 'Best model, ' + ahead(d);
+    $('m-when').textContent = shown.days ? 'Over the last ' + shown.days + ' days, measured at ' + clockOf(R.f.run_hour) + '.' : '';
+    wordsOfAreas();
+  }
+
+  const clockOf = (h) => { const t = new Date(); t.setUTCHours(h, 0, 0, 0); return String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0') + (t.getTimezoneOffset() ? ' on your clock' : ' UTC'); };
+
+  /** What the regions say together, and the one the reader chose. */
+  function wordsOfAreas() {
+    if (!shown) return;
+    const { rows } = shown[globe.close() ? 'near' : 'far'];
+    const all = rows.filter(Boolean);
+    const won = new Map();
+    for (const [m] of all) if (m) won.set(m, (won.get(m) || 0) + 1);
+    const n = [...won.values()].reduce((a, b) => a + b, 0);
+    const names = [...won].sort((a, b) => b[1] - a[1]).map(([m, c]) => X.name(m) + ' in ' + c);
+    $('m-said').textContent = !all.length ? 'Too early to say: this needs checks on 10 days.'
+      : 'Of ' + all.length + (globe.close() ? ' smaller' : '') + ' regions with enough stations, ' + (n ? n + (n === 1 ? ' has' : ' have') + ' a clear winner: ' + names.join(', ') + '.' : 'none has a clear winner yet.') + ' Tap one for its numbers.';
+    const r = area && rows[area.i];
+    $('m-area').replaceChildren(...(r ? [X.el('b', { text: (area.name ? 'Around ' + area.name : 'This region') + ': ' }), areaWords(r) + ' (' + r[1] + ' stations)'] : []));
+  }
+
+  /** "ECMWF AIFS is clearly ahead. Of 100 forecasts within 2 °C: ECMWF AIFS 81, GEML 76, ECMWF IFS 74." */
+  function areaWords([m, , share]) {
+    const order = Object.entries(share).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id, n]) => X.name(id) + ' ' + n);
+    return (m ? X.name(m) + ' is clearly ahead.' : 'too close to call.') + ' Of 100 forecasts within ' + limit() + ': ' + order.join(', ') + '.';
+  }
+
+  async function tapArea(i, near) {
+    if (i < 0) { area = null; globe.area(-1); wordsOfAreas(); return; }
+    const me = area = { i, near, name: '' };
+    globe.area(i);
+    const cells = R.cells[near ? 'near' : 'far'];
+    const { c } = cells[i];
+    const away = (j) => Math.hypot(spots.V[3 * j] - c[0], spots.V[3 * j + 1] - c[1], spots.V[3 * j + 2] - c[2]);
+    const here = (j) => G.cellOf(cells, spots.V[3 * j], spots.V[3 * j + 1], spots.V[3 * j + 2]) === i;
+    const town = D.towns.filter(([j]) => here(j)).sort((a, b) => away(a[0]) - away(b[0]))[0];
+    if (town) me.name = town[1];
+    wordsOfAreas();
+    if (!town) {
+      const N = await read('names.json').catch(() => null);
+      const j = D.ids.filter((x) => away(x) < 0.12 && N && N.names[x]).sort((a, b) => away(a) - away(b))[0];
+      if (j !== undefined) me.name = stationName(N, j);
+    }
+    if (area === me) wordsOfAreas();
   }
 
   const latOf = (i) => Math.asin(spots.V[3 * i + 2]) * 180 / Math.PI;
@@ -268,20 +424,20 @@
 
   /** A tap on the globe: the station under the finger gets the chart, and the globe comes closer to it. */
   function tap(i) {
-    if (globe.view.k < 4 && D.region !== 'greece') {
+    const go = globe.view.k < 4 && D.region !== 'greece';
+    if (go) {
       coast(true);
       globe.fly({ lon: lonOf(i), lat: latOf(i), tilt: 42, k: 6 });
-      $('m-whole').hidden = false;
-      $('m-whole').textContent = D.region === 'global' ? 'Back to the whole Earth' : 'Back to all of Europe';
     }
     choose(i, true);
+    return go;
   }
 
   /** The globe turns to a town chosen in the menu, at the height it has: the way round the Earth without a hand on it. */
   function turnTo(i) {
     const { k, tilt, lat } = globe.view;
     if (k === 1) globe.fly({ lon: lonOf(i), lat, tilt, k });
-    else if (D.region === 'global') globe.fly({ lon: lonOf(i), lat: latOf(i), tilt, k });
+    else if (D.region === 'global' || k > start().k * 1.05) globe.fly({ lon: lonOf(i), lat: latOf(i), tilt, k });
   }
 
   /** The sizes and sides of a miss at place i, in words: "3 °C too cold", or '' where it came close. */
@@ -300,6 +456,7 @@
     const k = D.days.indexOf(d);
     const v = k < 0 ? null : D.values[k];
     D.at = d;
+    if (onAreas()) { drawAreas(d); lines.day(d, ms); if (place >= 0) drawTown(); return; }
     globe.marks(k < 0 ? null : D.marks[k] || null);
     globe.to(v || new Float32Array(spots.n).fill(NaN), ms);
     $('m-day').textContent = ahead(d);
@@ -359,7 +516,12 @@
       return m;
     };
     const part = (k, t) => el('span', { class: 'nw' }, mark(k), t);
-    $('m-key').replaceChildren(...(W.t ? ['A spike is a weather station where the forecast was wrong: ', part('high', W.it + ' was forecast and did not come'), ', ', part('low', W.it + ' came without a forecast'), '. The longer, the bigger the difference. ', part('ink', W.it + ', as forecast'), ', ', part('near', 'none, as forecast'), '.']
+    const sq = (k, t) => el('span', { class: 'nw' }, el('i', { class: 'sq ' + k }), t);
+    if (onAreas()) {
+      const own = Object.keys(HUES).filter((id) => R.f.models.includes(id));
+      $('m-key').replaceChildren('The colour is the model with the most forecasts within ' + limit() + ' there, if it is clearly ahead: ', ...own.flatMap((id) => [sq(HUES[id], X.name(id)), ', ']),
+        sq('m0', 'another model'), ', ', sq('mid', 'too close to call'), '. No colour: too few stations.');
+    } else $('m-key').replaceChildren(...(W.t ? ['A spike is a weather station where the forecast was wrong: ', part('high', W.it + ' was forecast and did not come'), ', ', part('low', W.it + ' came without a forecast'), '. The longer, the bigger the difference. ', part('ink', W.it + ', as forecast'), ', ', part('near', 'none, as forecast'), '.']
       : ['A spike is a weather station where the forecast was more than ' + limit() + ' off: ', part('low', W.ends[0]), ' or ', part('high', W.ends[1]), '. The longer, the farther off. ', part('near', 'within ' + limit()), '.']));
     if (W.t) return;
     const dot = (k) => el('i', { class: 'mark ' + k });
@@ -505,8 +667,9 @@
     n.style.top = e.pageY - 34 + 'px';
   }
 
-  async function hover(i, e) {
+  async function hover(i, e, near) {
     if (i < 0 || !D) { tip(null); return; }
+    if (onAreas()) { const r = shown && shown[near ? 'near' : 'far'].rows[i]; tip(r ? areaWords(r) : null, e); return; }
     const town = D.towns.find(([j]) => j === i);
     const N = town ? null : await read('names.json').catch(() => null);
     const v = said(i);
@@ -529,5 +692,12 @@
   /** Is there a forecast from d days before on the globe? */
   const has = (d) => !!D && !!D.values[D.days.indexOf(d)];
 
-  window.StationDay = { init, show, day, has, arrive, resize, limit: () => (D ? limit() : ''), model: () => (D ? D.model : null) };
+  /** Back to the misses of one model: the reader chose one. */
+  function misses() {
+    if (!best) return;
+    best = false;
+    document.querySelector('[name="m-mode"][value="misses"]').checked = true;
+  }
+
+  window.StationDay = { init, show, day, has: (d) => onAreas() || has(d), arrive, resize, misses, limit: () => (D ? limit() : ''), model: () => (D && !onAreas() ? D.model : null) };
 })();

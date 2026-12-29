@@ -2,10 +2,12 @@
  * The globe: the Earth and its weather stations on the newest checked day. A spike stands on a station where the forecast
  * was off by more than the limit, the longer the farther off: red for too high, blue for too low. A grey dot is a station
  * where the forecast came close. From 10 days ahead to 1 the spikes go down.
+ * Or, since 29 Dec 2026, the best model of every region: six-sided regions in the colour of the model that is clearly ahead
+ * there, grey where none is. The globe zooms with the wheel or a swipe, two fingers, a double click, buttons and keys.
  * The pile: a hundred typical forecasts of a model as dots, side by side by how far off they were; those within the limit
  * lie in the box in the middle, and they are as many as the number beside it.
  * The lines: the same day once more, a line per station from 10 days before down to the measurement, where all meet.
- * Blue is too low and red too high in all of them, and colour means nothing else in this view.
+ * Blue is too low and red too high in all of them; the regions have four colours of their own, which are neither.
  * Files: stations from data/graphics (mlb/export/graphics.py), coastlines from land*.txt (tools/coastline.py; Natural
  * Earth, public domain). stations.js and simple.js say what to show. The functions above "the globe on a canvas" are
  * pure; tests/test_site_static.py runs them in node against files the exporter made. */
@@ -221,7 +223,26 @@
         }
       }
     }
-    return { at, area, coast, lon, lat, R, cx, cy };
+    /** The place on the sphere that is seen at a point, or null beside the globe. */
+    const from = (x, y) => {
+      const [a, b] = [(x - cx) / R, (cy - y) / R];
+      const c = 1 - a * a - b * b;
+      if (c < 0) return null;
+      const z = Math.sqrt(c);
+      const u = cp * z - sp * b;
+      return [u * c0 - a * s0, u * s0 + a * c0, sp * z + cp * b];
+    };
+    /** A small region as a path: its corners in order. What lies behind the globe is drawn along the edge. */
+    const patch = (ctx, p) => {
+      for (let i = 0; i < p.length; i += 3) {
+        let [x, y, z] = at(p[i], p[i + 1], p[i + 2]);
+        if (z < 0) { const q = R / (Math.hypot(x - cx, y - cy) || 1); [x, y] = [cx + (x - cx) * q, cy + (y - cy) * q]; }
+        if (i) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+      }
+      ctx.closePath();
+    };
+    return { at, from, area, coast, patch, lon, lat, R, cx, cy };
   }
 
   /** The visible part of a spike of height h (in radii) on a point (x, y, z) of the globe: [x1, y1, x2, y2], or null. On
@@ -235,6 +256,39 @@
       from = 1 / q;
     }
     return [look.cx + dx * from, look.cy + dy * from, look.cx + dx * (1 + h), look.cy + dy * (1 + h)];
+  }
+
+  /** The regions of cells.json (mlb/export/regions.py): for each its middle (c), its corners (p), and how near to the middle
+   *  a point must be to lie in it (dot, the cosine of the way to the farthest corner). */
+  function readCells(g) {
+    const [lat, lon, clat, clon] = [g.lat, g.lon, g.clat, g.clon].map(coordinates);
+    let at = 0;
+    return Array.from({ length: g.n }, (_, i) => {
+      const c = onSphere(lon[i], lat[i]);
+      const n = Number(g.corners[i]);
+      const p = new Float32Array(3 * n);
+      let dot = 1;
+      for (let k = 0; k < n; k++, at++) {
+        const v = onSphere(clon[at], clat[at]);
+        p.set(v, 3 * k);
+        dot = Math.min(dot, v[0] * c[0] + v[1] * c[1] + v[2] * c[2]);
+      }
+      return { c, p, dot };
+    });
+  }
+
+  /** The region that holds a place: the one with the nearest middle, -1 where that is none of these. */
+  function cellOf(cells, x, y, z) {
+    let [best, most] = [-1, -1];
+    cells.forEach(({ c }, i) => { const d = x * c[0] + y * c[1] + z * c[2]; if (d > most) [best, most] = [i, d]; });
+    return best >= 0 && most >= cells[best].dot ? best : -1;
+  }
+
+  /** How much of a swipe or a turn of the wheel zooms: the logarithm of the factor. Up is closer, as on other maps. Wheels
+   *  count in points or in lines; a pinch on a trackpad comes as a wheel with Ctrl and small numbers. */
+  function pull(dy, mode, ctrl) {
+    const d = dy * (mode === 1 ? 16 : mode === 2 ? 300 : 1);
+    return -Math.max(-60, Math.min(60, d)) * (ctrl ? 0.012 : 0.0035);
   }
 
   /* ---------------------------------------------------------------- the pile */
@@ -328,7 +382,7 @@
     return out;
   }
 
-  const API = { digit, coordinates, steps, tenths, onSphere, readLand, inside, spacing, Look, spike, reaches, dots, sides, loose, aside, pile, IN, TOP, OUT };
+  const API = { digit, coordinates, steps, tenths, onSphere, readLand, inside, spacing, Look, readCells, cellOf, pull, spike, reaches, dots, sides, loose, aside, pile, IN, TOP, OUT };
   if (typeof module === 'object' && module.exports) { module.exports = API; return; }
 
   /* ---------------------------------------------------------------- the globe on a canvas */
@@ -360,7 +414,7 @@
   function colours(el) {
     const css = getComputedStyle(el);
     const col = { font: css.fontFamily };
-    for (const k of ['bg', 'land', 'coast', 'low', 'high', 'near', 'ink', 'ink-2']) col[k] = css.getPropertyValue('--' + k).trim();
+    for (const k of ['bg', 'land', 'coast', 'low', 'high', 'near', 'ink', 'ink-2', 'mid', 'm0', 'm1', 'm2', 'm3', 'm4']) col[k] = css.getPropertyValue('--' + k).trim();
     return col;
   }
 
@@ -378,7 +432,10 @@
     ctx.fillRect(0, 0, W, H);
   }
 
-  /** A globe on a canvas. on.pick(i): a place was tapped; on.near(near): the reader came closer, or went back. */
+  const CLOSER = 2.6; // from this zoom on the small regions show
+
+  /** A globe on a canvas. on.pick(i): a place was tapped (true: the globe goes there); on.area(i, near): a region was;
+   *  on.moved(): the reader zoomed or moved it, or it stands after a flight. */
   function Globe(cv, on) {
     const ctx = cv.getContext('2d');
     let W = 0;
@@ -397,6 +454,9 @@
     let called = ''; // its name
     let whole = 1; // the radius of the whole globe
     const view = { lon: 0, lat: 12, tilt: 0, k: 1 };
+    let rules = { min: 1, max: 14, tilt: () => 0, lat: [-85, 85], lon: null, zone: '' }; // see limits()
+    let areas = null; // the regions: { far, near }, each { cells, fill, name }, instead of the stations
+    let area = -1; // the region the reader chose, of the grid that shows
     let frame = 0;
     let motions = []; // functions of the time that return true while they move
     let shown = []; // what the last picture holds: [x1, y1, x2, y2, place]
@@ -439,6 +499,7 @@
       const L = look(view);
       empty(ctx, W, H, col);
       ground(L);
+      if (areas) { shown = []; patches(L); return; }
       if (!V || !now) return;
       const tall = TALL * whole * view.k ** 0.35 / L.R;
       const wide = Math.max(1.3, 0.0075 * whole) * view.k ** 0.2;
@@ -495,7 +556,8 @@
 
     function ground(L) {
       // the coastline for this zoom, or the coarser one while it is on its way
-      const land = lands.filter((x) => x && x.from <= view.k).pop();
+      const land = lands.filter((x) => x.from <= view.k && (!x.zone || x.zone === rules.zone)).pop();
+      base = land;
       ctx.lineJoin = 'round';
       if (land) {
         const rings = land.rings.filter((g) => inPicture(L, g));
@@ -512,6 +574,92 @@
       ctx.strokeStyle = col.coast;
       ctx.lineWidth = 1;
       ctx.stroke();
+    }
+
+    let base = null; // the coastline of the last picture
+    const grid = () => (areas ? areas[view.k < CLOSER ? 'far' : 'near'] : null);
+
+    /** The regions: full colour on land, thin over the sea, and the name of the model on it where it has room. */
+    function patches(L) {
+      const { cells, fill, name } = grid();
+      const seen = [];
+      cells.forEach((g, i) => {
+        if (!fill[i]) return;
+        const [x, y, z] = L.at(g.c[0], g.c[1], g.c[2]);
+        const r = L.R * Math.sqrt(1 - g.dot * g.dot);
+        if (z > -0.05 && x + r > 0 && x - r < W && y + r > 0 && y - r < H) seen.push([i, x, y, z, r]);
+      });
+      const paint = () => {
+        for (const [i] of seen) { ctx.beginPath(); L.patch(ctx, cells[i].p); ctx.fillStyle = col[fill[i]]; ctx.fill(); }
+      };
+      ctx.globalAlpha = 0.28;
+      paint();
+      ctx.globalAlpha = 1;
+      if (base) {
+        const rings = base.rings.filter((g) => inPicture(L, g));
+        ctx.save();
+        L.area(ctx, rings);
+        ctx.clip('evenodd');
+        paint();
+        ctx.restore();
+      }
+      ctx.strokeStyle = col.bg;
+      ctx.lineWidth = Math.min(2, 1 + view.k / 8);
+      ctx.beginPath();
+      for (const [i] of seen) L.patch(ctx, cells[i].p);
+      ctx.stroke();
+      if (base) {
+        L.coast(ctx, base.rings.filter((g) => inPicture(L, g)));
+        ctx.strokeStyle = col['ink-2'];
+        ctx.lineWidth = 0.5;
+        ctx.stroke();
+      }
+      if (area >= 0 && cells[area]) {
+        ctx.beginPath();
+        L.patch(ctx, cells[area].p);
+        ctx.strokeStyle = col.ink;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+      if (away) return;
+      const px = W < 420 ? 11 : 12;
+      const taken = [];
+      ctx.font = '600 ' + px + 'px ' + col.font;
+      ctx.textBaseline = 'middle';
+      for (const [i, x, y, z, r] of seen) {
+        if (!name[i] || z < 0.45) continue;
+        const w = ctx.measureText(name[i]).width;
+        if (w > 1.62 * r) continue;
+        halo(name[i], x - w / 2, y);
+        taken.push([x - w / 2 - 3, y - px, x + w / 2 + 3, y + px, -1]);
+      }
+      if (V) towns(L, taken, px);
+    }
+
+    function halo(t, x, y) {
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = col.bg;
+      ctx.lineWidth = 3.5;
+      ctx.fillStyle = col.ink;
+      ctx.strokeText(t, x, y);
+      ctx.fillText(t, x, y);
+    }
+
+    /** The towns over the regions, small: to find one's way. */
+    function towns(L, taken, px) {
+      ctx.font = px + 'px ' + col.font;
+      for (const [i, name] of names) {
+        const [x, y, z] = L.at(V[3 * i], V[3 * i + 1], V[3 * i + 2]);
+        const w = ctx.measureText(name).width;
+        const b = [x - 4, y - px * 0.7, x + 7 + w, y + px * 0.7];
+        if (z < 0.3 || b[0] < 0 || b[2] > W || b[1] < 0 || b[3] > H || taken.some((a) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3])) continue;
+        taken.push(b);
+        ctx.beginPath();
+        ctx.arc(x, y, 1.8, 0, 7);
+        ctx.fillStyle = col.ink;
+        ctx.fill();
+        halo(name, x + 6, y);
+      }
     }
 
     /** Could a ring show in the picture? By the circle around it. */
@@ -614,7 +762,7 @@
         view.k = Math.exp(mix(Math.log(from.k), Math.log(v.k), e));
       };
       away = !(calm.matches || !ms);
-      if (!away) { set(1); ask(); return; }
+      if (!away) { set(1); ask(); settled(); return; }
       let t0 = 0;
       motions.push((t) => {
         if (my !== flying) return false;
@@ -622,57 +770,176 @@
         const u = Math.min(1, (t - t0) / ms);
         set(soft ? 1 - (1 - u) ** 2 : ease(u));
         away = u < 1;
+        if (!away) settled();
         return away;
       });
       ask();
     }
 
-    /* the hand: sideways turns the globe, up and down scrolls the page as everywhere else */
+    /* the hand. Sideways turns the globe. Up and down scrolls the page, as everywhere else, until the reader has zoomed in;
+     * then a finger moves the picture every way, and beside it the page still scrolls. A mouse moves it every way. */
 
+    const near = () => view.k > rules.min * 1.01;
+    /** After the view has changed by hand: a finger may move the picture up and down only once it is closer. */
+    function settled() {
+      cv.style.touchAction = near() ? 'none' : 'pan-y';
+      if (on.moved) on.moved();
+    }
+    const clamp = (v, [lo, hi]) => Math.max(lo, Math.min(hi, v));
+    function place(lon, lat) {
+      view.lat = clamp(lat, rules.lat);
+      view.lon = rules.lon ? clamp(round(lon), rules.lon) : round(lon);
+    }
+    /** Move the picture by dx, dy points. */
+    function shift(dx, dy) {
+      const R = whole * view.k;
+      place(view.lon - dx / R / RAD / Math.max(0.3, Math.cos(view.lat * RAD)), view.lat + dy / R / RAD);
+    }
+    /** The view k times as large, with what is seen at (x, y) still there. */
+    function zoomed(k, x = W / 2, y = H / 2) {
+      const to = clamp(k, [rules.min, rules.max]);
+      const P = look(view).from(x, y);
+      view.k = to;
+      view.tilt = rules.tilt(to);
+      for (let n = 0; P && n < 4; n++) { const q = look(view).at(...P); if (q[2] > 0) shift(x - q[0], y - q[1]); }
+    }
+    const byHand = () => { flying++; away = false; };
+    /** A step closer (by > 1) or back, for buttons, keys and double clicks. */
+    function step(by, x, y) {
+      const was = { ...view };
+      zoomed(view.k * by, x, y);
+      const goal = { ...view };
+      Object.assign(view, was);
+      fly(goal, 350);
+    }
+
+    const at = (e) => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+    const fingers = new Map();
+    let pinch = null; // two fingers: their distance and middle
     let hold = null;
+    let last = [0, 0, 0]; // time and point of the last tap
+    const spread = () => { const [a, b] = [...fingers.values()]; return [Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; };
     cv.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch') {
+        fingers.set(e.pointerId, at(e));
+        if (fingers.size === 2) { hold = null; pinch = spread(); byHand(); return; }
+      }
       if (!e.isPrimary || e.button) return;
-      hold = { id: e.pointerId, x: e.clientX, y: e.clientY, lon: view.lon, touch: e.pointerType !== 'mouse', turns: false };
+      hold = { id: e.pointerId, x: e.clientX, y: e.clientY, touch: e.pointerType !== 'mouse', turns: false };
       if (!hold.touch) cv.setPointerCapture(e.pointerId);
     });
     cv.addEventListener('pointermove', (e) => {
+      if (fingers.has(e.pointerId)) fingers.set(e.pointerId, at(e));
+      if (pinch && fingers.size === 2) {
+        const [d, x, y] = spread();
+        shift(x - pinch[1], y - pinch[2]);
+        zoomed(view.k * d / pinch[0], x, y);
+        pinch = [d, x, y];
+        ask();
+        return;
+      }
       if (!hold || e.pointerId !== hold.id) { hover(e); return; }
       const [dx, dy] = [e.clientX - hold.x, e.clientY - hold.y];
+      const every = !hold.touch || near();
       if (!hold.turns) {
         if (Math.hypot(dx, dy) < (hold.touch ? 8 : 4)) return;
-        if (hold.touch && Math.abs(dy) >= Math.abs(dx)) { hold = null; return; }
+        if (!every && Math.abs(dy) >= Math.abs(dx)) { hold = null; return; }
         hold.turns = true;
-        flying++;
-        away = false;
+        byHand();
       }
-      view.lon = round(hold.lon - dx / (whole * view.k) / RAD / Math.max(0.3, Math.cos(view.lat * RAD)));
+      shift(dx, every ? dy : 0);
+      [hold.x, hold.y] = [e.clientX, e.clientY];
       ask();
     });
     const free = (e) => {
+      fingers.delete(e.pointerId);
+      if (pinch) { if (fingers.size < 2) { pinch = null; settled(); } return; }
       if (!hold || e.pointerId !== hold.id) return;
       const tap = !hold.turns && e.type === 'pointerup';
       hold = null;
-      if (!tap) return;
+      if (!tap) { settled(); return; }
+      const [x, y] = at(e);
+      const twice = e.timeStamp - last[0] < 350 && Math.hypot(x - last[1], y - last[2]) < 24;
+      last = twice ? [0, 0, 0] : [e.timeStamp, x, y];
+      if (twice) { step(2, x, y); return; }
+      if (areas) { on.area(cellAt(x, y), view.k >= CLOSER); return; }
       const i = nearest(e);
-      if (i >= 0) on.pick(i);
+      if (i >= 0 && on.pick(i)) last = [0, 0, 0]; // it goes there: a second click of the same hand adds nothing
     };
     cv.addEventListener('pointerup', free);
     cv.addEventListener('pointercancel', free);
-    // Safari on phones can give a sideways drag back to the page when the finger drifts up: once turning, keep it
-    cv.addEventListener('touchmove', (e) => { if (hold && hold.turns && e.touches.length === 1 && e.cancelable) e.preventDefault(); }, { passive: false });
+    // Safari on phones can give a drag back to the page when the finger drifts up: once turning, and with two fingers, keep it
+    for (const t of ['touchstart', 'touchmove']) cv.addEventListener(t, (e) => { if ((e.touches.length > 1 || (hold && hold.turns)) && e.cancelable) e.preventDefault(); }, { passive: false });
     cv.addEventListener('pointerleave', () => { if (on.hover) on.hover(-1); });
+
+    /* The wheel, or a swipe on a mouse or trackpad (Stelios, 29 Dec 2026). A swipe belongs to the globe or to the page as a
+     * whole, decided when it begins: a page that scrolls past does not zoom the globe under the mouse, a swipe that ends with
+     * the whole globe does not throw the page on, and down on the whole globe scrolls the page as ever. */
+    let wheel = 0; // the time of the last turn of it, anywhere on the page
+    let ours = false;
+    let rest = 0; // what is still to zoom, so that it glides
+    let spot = [0, 0];
+    window.addEventListener('wheel', (e) => { if (e.target !== cv) { wheel = e.timeStamp; ours = false; } }, { passive: true });
+    cv.addEventListener('wheel', (e) => {
+      const [x, y] = at(e);
+      const side = !e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY);
+      const by = pull(e.deltaY, e.deltaMode, e.ctrlKey);
+      if (e.timeStamp - wheel > 180) ours = side || (by > 0 ? view.k < rules.max * 0.999 : near());
+      wheel = e.timeStamp;
+      if (!ours && !e.ctrlKey) return;
+      e.preventDefault();
+      if (!by && !side) return;
+      byHand();
+      if (side) { shift(-e.deltaX, 0); ask(); settled(); return; }
+      spot = [x, y];
+      const still = Math.abs(rest) < 1e-3;
+      rest += by;
+      if (!still) return;
+      const my = flying;
+      motions.push(() => {
+        if (hold || pinch || (my !== flying && !ours)) { rest = 0; return false; }
+        const part = calm.matches || Math.abs(rest) < 0.004 ? rest : rest * 0.3;
+        zoomed(view.k * Math.exp(part), ...spot);
+        rest -= part;
+        if (Math.abs(rest) < 1e-3) { rest = 0; settled(); return false; }
+        return true;
+      });
+      ask();
+    }, { passive: false });
+    // two fingers on a trackpad in Safari
+    let before2 = 1;
+    cv.addEventListener('gesturestart', (e) => { e.preventDefault(); before2 = 1; });
+    cv.addEventListener('gesturechange', (e) => {
+      e.preventDefault();
+      if (fingers.size) return; // on a phone the fingers themselves are counted
+      byHand();
+      zoomed(view.k * e.scale / before2, ...at(e));
+      before2 = e.scale;
+      ask();
+      settled();
+    });
+
     cv.addEventListener('keydown', (e) => {
-      const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (['+', '=', '-'].includes(e.key)) { e.preventDefault(); step(e.key === '-' ? 1 / 1.6 : 1.6); return; }
+      const d = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ...(near() ? { ArrowUp: [0, 1], ArrowDown: [0, -1] } : {}) }[e.key];
       if (!d) return;
       e.preventDefault();
-      flying++;
-      away = false;
-      view.lon = round(view.lon + d * 15 / view.k);
+      byHand();
+      shift(d[0] * W / 5, d[1] * W / 5);
       ask();
+      settled();
     });
     function hover(e) {
       if (e.pointerType !== 'mouse' || !on.hover) return;
-      on.hover(nearest(e, 14), e);
+      on.hover(areas ? cellAt(...at(e)) : nearest(e, 14), e, view.k >= CLOSER);
+    }
+    /** The region at a point of the picture, -1 where there is none with a colour. */
+    function cellAt(x, y) {
+      const { cells, fill } = grid();
+      const P = look(view).from(x, y);
+      const i = P ? cellOf(cells, ...P) : -1;
+      return i >= 0 && fill[i] ? i : -1;
     }
     /** The place whose spike or dot is nearest to a pointer, -1 where none is near. */
     function nearest(e, most = 26) {
@@ -698,11 +965,18 @@
       view,
       /** The places, and those of them this picture is about. */
       places(v, list, first) { V = v; ids = list; gap = spacing(v, list, first, 0.05); now = null; },
-      /** A coastline (readLand) for the zooms from `from` on. */
-      land(rings, from) { lands.push({ rings, from }); lands.sort((a, b) => a.from - b.from); ask(); },
+      /** A coastline (readLand) for the zooms from `from` on; zone: only where the limits name it, as the file ends there. */
+      land(rings, from, zone = '') { lands.push({ rings, from, zone }); lands.sort((a, b) => a.from - b.from); ask(); },
       text(list, say) { names = list; words = say; ask(); },
       marks(m) { mark = m; },
       choose(i, name = '') { chosen = i; called = name; ask(); },
+      /** How far the reader can go: min and max of the zoom, lat and lon from where to where, tilt the angle for a zoom, zone see land(). */
+      limits(r) { rules = { lat: [-85, 85], lon: null, zone: '', ...r }; },
+      step,
+      /** The regions instead of the stations, or null: { far, near }, each { cells, fill, name }. */
+      areas(a) { areas = a; ask(); },
+      area(i) { area = i; ask(); },
+      close: () => view.k >= CLOSER,
       value: (i) => (now ? now[i] : NaN),
       count: () => shown.length,
     };

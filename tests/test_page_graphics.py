@@ -319,3 +319,59 @@ def test_a_miss_of_exactly_the_limit_is_within_it():
       }
       return bad.slice(0, 5);""", None)
     assert bad == []
+
+
+# ---------------------------------------------------------------- zooming, and the best model of every region (29 Dec 2026)
+
+
+def test_the_place_under_a_point_is_the_place_drawn_there():
+    """Look.from undoes Look.at for every place on the near side, turned and zoomed; beside the globe there is none."""
+    out = run("""const bad = []; let n = 0;
+      for (const v of [{ lon: 0, lat: 12, tilt: 0, k: 1 }, { lon: 170, lat: 60, tilt: 42, k: 5 }, { lon: -75, lat: -40, tilt: 20, k: 2 }]) {
+        const L = G.Look(v.lon, v.lat - v.tilt, 150 * v.k, 400, 300);
+        for (let lon = -180; lon < 180; lon += 13) for (let lat = -85; lat <= 85; lat += 10) {
+          const p = G.onSphere(lon, lat), [x, y, z] = L.at(...p);
+          if (!(z >= 0.05)) continue;
+          n++;
+          const q = L.from(x, y);
+          if (!(Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) < 1e-6)) bad.push([lon, lat]);
+        }
+      }
+      return [n, bad, G.Look(0, 0, 100, 400, 300).from(5, 5)];""")
+    assert 300 < out[0] < 1200 and out[1] == [] and out[2] is None
+
+
+def test_a_swipe_up_comes_closer_and_none_is_too_wild():
+    out = run("return [G.pull(-10, 0, false), G.pull(10, 0, false), G.pull(-1, 1, false), G.pull(-5000, 0, false), G.pull(-5, 0, true), G.pull(0, 0, false)];")
+    assert out[0] > 0 > out[1] and out[0] == -out[1]
+    assert out[2] == pytest.approx(1.6 * out[0]) and out[3] < 0.25
+    assert out[4] > out[0] / 2 and out[5] == 0
+
+
+def test_the_page_finds_the_region_the_exporter_counted_a_station_in():
+    from mlb.export import regions as r
+    import pandas as pd
+    rng = np.random.default_rng(29)
+    st = pd.DataFrame({"station_id": [str(i) for i in range(900)], "lat": np.round(np.degrees(np.arcsin(rng.uniform(-1, 1, 900))), 2),
+                       "lon": np.round(rng.uniform(-180, 180, 900), 2)})
+    places = r.places(st)
+    for name, n in r.GRIDS.items():
+        middle, corners = r.grid(n)
+        def deg(p):
+            p = np.asarray(p)
+            return g._coordinates(np.degrees(np.arcsin(p[:, 2]))), g._coordinates(np.degrees(np.arctan2(p[:, 1], p[:, 0])))
+        (lat, lon), (clat, clon) = deg(middle), deg(np.concatenate(corners))
+        got = run("const c = G.readCells(D.cells); return D.at.map(([x, y]) => G.cellOf(c, ...G.onSphere(x, y)));",
+                  {"cells": {"n": len(middle), "lat": lat, "lon": lon, "clat": clat, "clon": clon, "corners": "".join(str(len(c)) for c in corners)},
+                   "at": st[["lon", "lat"]].to_numpy().tolist()})
+        assert np.mean(np.array(got) == np.asarray(places[name])) > 0.995  # the text rounds the middles to 0.01 degrees
+
+
+def test_the_page_reads_the_winners_and_the_shares():
+    f = {"models": ["a", "b"], "grids": {"far": {"stations": [None, g.encode_tenths(np.array([7, 12, 0]), np.array([True, True, False]), 0)],
+         "best": [None, g.encode_levels(np.array([1, 0, 0]), np.array([True, False, False]))],
+         "share": {"a": [None, g.encode_tenths(np.array([704, 650, 0]), np.array([True, True, False]), 0)],
+                   "b": [None, g.encode_tenths(np.array([816, 655, 0]), np.array([True, True, False]), 0)]}}}}
+    out = run("return [0, 1].map((k) => S.readRegions(D, 'far', k, G.digit, G.tenths));", f)
+    assert out[0] is None
+    assert out[1][0] == ["b", 7, {"a": 70, "b": 82}] and out[1][1][:2] == ["", 12] and out[1][2] is None
