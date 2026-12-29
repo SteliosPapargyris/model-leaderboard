@@ -16,6 +16,7 @@ the digest covers every file in it, so a name never changes its content):
 - <param>_<hh>.json           the day: its time, lead times, models, and what each station measured
 - <param>_<hh>_<model>.json   how far off the model was at each place, one text per lead time (rain: the forecast total)
 - <param>_<hh>_t<k>.json      every model's forecast at the places of block k, read when a town is opened
+- cells.json, regions_<param>_<hh>.json   the best model of every region (mlb.export.regions, 29 Dec 2026)
 
 Numbers travel as text, which the web servers compress well: one character per place for a step of the file's list
 ``levels`` (LEVELS, tenths of the unit), or two characters for exact tenths; a space is no value (encode_levels,
@@ -44,6 +45,7 @@ import numpy as np
 import pandas as pd
 
 from mlb import config, io, schema
+from mlb.export import regions
 from mlb.score import aggregate
 
 log = logging.getLogger("mlb.export.graphics")
@@ -470,7 +472,21 @@ def check_day(day: Day, sums: pd.DataFrame) -> tuple[int, int]:
     return seen, bad
 
 
+def region_files(areas: regions.RegionCounts | None, samples: Mapping[tuple[str, int], Mapping[int, regions.Sample]] | None
+                 ) -> tuple[dict[str, bytes], list[dict[str, Any]]]:
+    """The files of mlb.export.regions as bytes and what they hold; nothing, and an error in the log, where they fail."""
+    if areas is None or not samples:
+        return {}, []
+    try:
+        files, held = regions.build(areas, samples, _coordinates, encode_tenths, encode_levels)
+    except Exception:  # noqa: BLE001 - the stations of the day do not wait for them
+        log.exception("regions: the best model of every region could not be made")
+        return {}, []
+    return {k: json.dumps(v, separators=(",", ":"), allow_nan=False).encode("utf-8") for k, v in files.items()}, held
+
+
 def build(out: Path, *, now: datetime, sums: pd.DataFrame, stations: pd.DataFrame,
+          areas: regions.RegionCounts | None = None, samples: Mapping[tuple[str, int], Mapping[int, regions.Sample]] | None = None,
           data_dir: Path | None = None) -> schema.ManifestGraphics | None:
     """Write the folder of the day; its manifest entry, or None with no station list or no day."""
     if not len(stations):
@@ -482,6 +498,8 @@ def build(out: Path, *, now: datetime, sums: pd.DataFrame, stations: pd.DataFram
     files = day_files(days, stations)
     if not files:
         return None
+    more, held = region_files(areas, samples)
+    files.update(more)
     seen = bad = 0
     for d in days:
         s, b = check_day(d, sums)
@@ -490,4 +508,7 @@ def build(out: Path, *, now: datetime, sums: pd.DataFrame, stations: pd.DataFram
     rel = write_folder(files, out)
     log.info("graphics: %d files, %.1f MB in %s; days %s", len(files), sum(map(len, files.values())) / 1e6, rel,
              ", ".join(f"{d.param} {d.run_hour:02d}: {d.valid:%d %b %H} UTC, {len(d.obs)} stations" for d in days))
-    return {"dir": rel, "days": [{"param": d.param, "run_hour": d.run_hour, "valid": schema.iso_utc(d.valid)} for d in days]}
+    entry: schema.ManifestGraphics = {"dir": rel, "days": [{"param": d.param, "run_hour": d.run_hour, "valid": schema.iso_utc(d.valid)} for d in days]}
+    if held:
+        entry["regions"] = held  # type: ignore[typeddict-item]
+    return entry

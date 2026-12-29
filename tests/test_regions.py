@@ -1,0 +1,106 @@
+"""The best model of every region (mlb.export.regions, 29 Dec 2026): the grid, the counts, and when a region has a winner."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mlb import config, io
+from mlb.export import graphics as g
+from mlb.export import json_export
+from mlb.export import regions as r
+from tests.test_graphics import pair_rows, station_table
+
+NOW = datetime(2026, 8, 20, 15, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("n", sorted(r.GRIDS.values()))
+def test_the_grid_covers_the_earth_once(n):
+    middle, corners = r.grid(n)
+    assert len(middle) == 10 * n * n + 2
+    assert sorted({len(c) for c in corners}) == [5, 6] and sum(len(c) == 5 for c in corners) == 12
+    # flat areas of the regions, blown up to the sphere, add up to it, and none is much larger than the rest
+    area = np.array([0.5 * abs(sum(np.cross(a, b) @ m for a, b in zip(c, np.roll(c, -1, axis=0)))) for m, c in zip(middle, corners)])
+    assert abs(area.sum() / (4 * np.pi) - 1) < 0.02
+    assert area.max() / area.min() < 2.2
+    # a point belongs to the region whose corners surround it: its nearest middle
+    rng = np.random.default_rng(1)
+    p = rng.normal(size=(400, 3))
+    p /= np.linalg.norm(p, axis=1, keepdims=True)
+    for q, i in zip(p, np.argmax(p @ middle.T, axis=1)):
+        c = corners[i]
+        side = [np.cross(a, b) @ q for a, b in zip(c, np.roll(c, -1, axis=0))]
+        assert min(side) > -1e-9 or max(side) < 1e-9
+
+
+def daily(rng, p, cases, days, alike=0.0):
+    """Close forecasts per model and day: chance p of each model, and a day that is easy or hard for all."""
+    hard = rng.normal(0, alike, size=days)
+    return np.array([[rng.binomial(cases, min(1, max(0, x + h))) for h in hard] for x in p], dtype="float64")
+
+
+def test_a_winner_is_ahead_of_every_other_model():
+    n = np.full((4, 13), 100.0)
+    k = np.zeros((3, 4, 13))
+    k[:, 0] = [[90] * 13, [80] * 13, [70] * 13]                         # clear
+    k[:, 1] = [[80] * 13, [80] * 13, [70] * 13]                         # two in front
+    k[:, 2] = [[80] * 13, [75] * 13, [100, 40] * 6 + [97]]             # the third is behind, but not on every day
+    k[:, 3] = [[90] * 13, [80] * 13, [70] * 13]
+    n[3, 9:] = 0
+    k[:, 3, 9:] = 0                                                      # 9 days: too few
+    assert r.winners(n, k, key=("t",)).tolist() == [0, -1, -1, -1]
+    # the order of the models and the other regions change nothing
+    assert r.winners(n[:1], k[[2, 1, 0]][:, :1], key=("t",)).tolist() == [2]
+
+
+def test_equal_models_rarely_have_a_winner():
+    rng = np.random.default_rng(3)
+    n = np.full((600, 13), 40.0)
+    k = np.stack([daily(rng, [0.7] * 7, 40, 13, 0.08) for _ in range(600)], axis=1)
+    assert np.mean(r.winners(n, k, key=("same",)) >= 0) < 0.08
+    k = np.stack([daily(rng, [0.7] * 6 + [0.9], 40, 13, 0.05) for _ in range(200)], axis=1)
+    assert np.mean(r.winners(n[:200], k, key=("one",)) == 6) > 0.9
+
+
+def test_from_pairs_to_the_files(tmp_path):
+    """Two regions in the tests' station list hold too few stations; with more of them the files say who won where."""
+    base = station_table()
+    many = [base]
+    for j in range(6):  # stations round Athens and round Sydney
+        for k in (0, 3):
+            row = base.iloc[[k]].copy()
+            row["station_id"] = f"M:X{k}{j}A"
+            row["lat"] += 0.1 * j
+            many.append(row)
+    st = pd.concat(many, ignore_index=True)
+    io.write_stations(st, tmp_path)
+    here = [s for s in st["station_id"] if s.startswith("M:X")]
+    measured = {s: 200 for s in here}
+    for d in range(1, 15):
+        run = datetime(2026, 8, 20, 12, tzinfo=timezone.utc) - timedelta(days=d)
+        rows = []
+        for m, north, south in (("ifs025", 5, 90), ("aifs_single", 90, 5), ("gfs025", 60, 60)):
+            rows += pair_rows(run, 24, m, {s: north if s.startswith("M:X0") else south for s in here}, measured=measured)
+        io.write_pairs(pd.DataFrame(rows), tmp_path)
+        from mlb.score import aggregate
+        aggregate.score_run(run, data_dir=tmp_path)
+    out = json_export.build_site(out_dir=tmp_path / "site", now=NOW, data_dir=tmp_path)
+    M = json.loads((out / "manifest.json").read_text())
+    assert M["graphics"]["regions"] == [{"param": "t2m", "run_hour": 12}]
+    folder = out / M["graphics"]["dir"]
+    cells = json.loads((folder / "cells.json").read_text())["grids"]
+    f = json.loads((folder / "regions_t2m_12.json").read_text())
+    assert f["leads"][0] == 24 and f["days"][0] == 14 and f["grids"]["far"]["best"][1] is None
+    for name in r.GRIDS:
+        c, x = cells[name], f["grids"][name]
+        lat = g.decode_coordinates(c["lat"])
+        assert c["n"] == 2 and len(g.decode_coordinates(c["clat"])) == sum(map(int, c["corners"]))
+        won = [None if ch == " " else f["models"][g.decode_levels(ch, range(91))[0]] for ch in x["best"][0]]
+        assert {(la > 0): m for la, m in zip(lat, won)} == {True: "ifs025", False: "aifs_single"}
+        assert g.decode_tenths(x["stations"][0], 0) == [6, 6]
+        shares = {m: g.decode_tenths(x["share"][m][0], 0) for m in f["models"]}
+        assert sorted(shares["ifs025"]) == [0, 1000] and shares["gfs025"] == [0, 0]

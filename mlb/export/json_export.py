@@ -12,6 +12,7 @@ Sources of the numbers:
   because none can come from daily sums (scaffold note). Activity uses the homogenised cases of
   every run in the lead's window.
 - the station data of the simple view's graphics (25 Dec 2026): PAIRS, in mlb.export.graphics.
+- the best model of every region (29 Dec 2026): the same cases, counted here per region, in mlb.export.regions.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from typing import Any, Iterable, Mapping, Sequence
 import pandas as pd
 
 from mlb import config, io, schema
-from mlb.export import graphics
+from mlb.export import graphics, regions
 from mlb.score import aggregate, metrics, rank
 
 log = logging.getLogger("mlb.export")
@@ -162,7 +163,7 @@ _HOMOGENEOUS = """
 
 def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
                   min_cases: int = metrics.ACTIVITY_MIN_CASES,
-                  lead_chunks_n: int | None = None
+                  lead_chunks_n: int | None = None, areas: regions.RegionCounts | None = None
                   ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, graphics.MissCounts]:
     """(activity, qc, usual, misses) from PAIRS.
 
@@ -173,6 +174,7 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
     (config.USUAL_MIN_SHARE), a forecast that always gives the station's average of the window's other days.
     misses: how many misses of each size per run date, of the models and of that yardstick, at whole-day lead times.
     ``min_cases``: the days a station needs for its activity and for its average (the tests take fewer).
+    ``areas``: filled with the close forecasts per region and run date at whole-day lead times (mlb.export.regions).
     """
     import duckdb
 
@@ -202,6 +204,8 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
     try:
         con.execute("SET TimeZone='UTC'")
         con.register("wins", windows_table(now))
+        if areas is not None:
+            con.register("places", areas.places)
         chunks = lead_chunks(config.LEADS, config.EXPORT_LEAD_CHUNKS if lead_chunks_n is None else lead_chunks_n)
         pieces = [(h, v, lo, hi) for h in config.RUN_HOURS for v in config.PARAM_IDS for lo, hi in chunks]
         for run_hour, variable, lo, hi in pieces:
@@ -254,9 +258,16 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
             for (win,), part in con.execute("SELECT win, lead_h, 'usual' AS model, d, e, " +
                                             sized.format(e="ie", g="ig", t="spread")).df().groupby(["win"]):
                 misses.add(part, variable=variable, run_hour=run_hour, window=win)
-            misses.add(con.execute((_HOMOGENEOUS + " SELECT lead_h, model, d, CAST(ROUND(f * 10) - ROUND(o * 10) AS INTEGER) AS e, " +
-                                    sized.format(e="is_europe", g="is_greece", t="ok")).format(piece=piece + " AND lead_h % 24 = 0"),
-                                   [files]).df(), variable=variable, run_hour=run_hour)
+            con.execute(("CREATE OR REPLACE TEMP TABLE whole AS" + _HOMOGENEOUS + " SELECT lead_h, model, d, station_id, is_europe, "
+                         "is_greece, CAST(ROUND(f * 10) - ROUND(o * 10) AS INTEGER) AS e FROM ok").format(piece=piece + " AND lead_h % 24 = 0"),
+                        [files])
+            misses.add(con.execute("SELECT lead_h, model, d, e, " + sized.format(e="is_europe", g="is_greece", t="whole")).df(),
+                       variable=variable, run_hour=run_hour)
+            if areas is not None:
+                areas.add(con.execute(" UNION ALL ".join(
+                    f"SELECT '{g}' AS grid, {g} AS cell, lead_h, model, d, COUNT(*) AS n, COUNT(DISTINCT station_id) AS st, "
+                    f"COUNT(*) FILTER (WHERE ABS(e) <= {round(10 * config.PARAMS[variable].close)}) AS k "
+                    "FROM whole JOIN places USING (station_id) GROUP BY ALL" for g in regions.GRIDS)).df(), variable=variable, run_hour=run_hour)
             qbase = """
             WITH c AS (
                 SELECT DISTINCT run_init, CAST(run_hour AS INTEGER) AS run_hour, CAST(lead_h AS INTEGER) AS lead_h,
@@ -441,6 +452,23 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
                      "with the others.")
         board["notes"] = [note]
     return board
+
+
+def shared_samples(sums: pd.DataFrame, board: Mapping[str, Any], now: datetime) -> dict[int, regions.Sample]:
+    """Per whole-day lead time of a board: the models of its common sample, the run dates they share (as
+    rank.score_lead finds them), its cases and its close shares. mlb.export.regions counts on the same ones."""
+    dates = window_dates(board["run_hour"], board["window_days"], now)
+    s = sums.loc[(sums["variable"] == board["param"]) & (sums["region"] == board["region"]) &
+                 (sums["run_hour"].astype(int) == board["run_hour"])] if len(sums) else sums
+    out = {}
+    for i, lead in enumerate(board["leads"]):
+        if lead % 24:
+            continue
+        shares = {m["model"]: m["close_share"][i] for m in board["models"] if m["in_sample"][i]}
+        r = s.loc[(s["lead_h"].astype(int) == lead) & s["date"].isin(set(dates[lead]))] if len(s) else s
+        have = [set(r.loc[r["model"] == m, "date"]) for m in shares]
+        out[lead] = regions.Sample(list(shares), sorted(set.intersection(*have)) if have else [], board["cases"][i], shares)
+    return out
 
 
 def runs_in_window(sums: pd.DataFrame, dates_by_lead: Mapping[int, Sequence[date]]) -> int:
@@ -628,7 +656,10 @@ def build_site(*, out_dir: Path | None = None, now: datetime | None = None,
     sums = io.read_daily_sums(first, last, data_dir)
     if len(sums):
         sums = sums.assign(date=pd.to_datetime(sums["date"]).dt.date)
-    activity, qcounts, usual, misses = pairs_numbers(now, data_dir)
+    stations = io.read_stations(data_dir)
+    areas = regions.RegionCounts(stations) if len(stations) else None
+    samples: dict[tuple[str, int], dict[int, regions.Sample]] = {}
+    activity, qcounts, usual, misses = pairs_numbers(now, data_dir, areas=areas)
     entries: list[schema.ManifestBoard] = []
     default_cases: list[int] | None = None
     default_key = (config.PARAM_IDS[0], config.REGION_IDS[0], config.RUN_HOURS[0], config.DEFAULT_WINDOW)
@@ -643,6 +674,8 @@ def build_site(*, out_dir: Path | None = None, now: datetime | None = None,
                                         generated_at=generated_at, activity=activity, qc_rejected=qd, usual=usual,
                                         misses=misses)
                     schema.validate_board(board)
+                    if areas is not None and region == regions.REGION and w.id == regions.WINDOW.id:
+                        samples[param, h] = shared_samples(sums, board, now)
                     if (param, region, h, w.id) == default_key:
                         default_cases = list(board["cases"])
                     data = encode(board)
@@ -655,7 +688,6 @@ def build_site(*, out_dir: Path | None = None, now: datetime | None = None,
                     entries.append({"param": param, "region": region, "run_hour": h, "window": w.id,
                                     "file": rel, "updated_at": generated_at, "last_run": board["last_run"]})
     entries += _rain_boards(out, now=now, generated_at=generated_at, data_dir=data_dir)
-    stations = io.read_stations(data_dir)
     stations_rel = None
     if len(stations):
         data = encode(stations_json(stations, generated_at))
@@ -664,7 +696,7 @@ def build_site(*, out_dir: Path | None = None, now: datetime | None = None,
     manifest = build_manifest(entries, generated_at=generated_at, now=now, stations_file=stations_rel,
                               data_dir=data_dir, default_cases=default_cases)
     mpath = out / schema.MANIFEST_NAME
-    drawn = _graphics(out, mpath, now=now, sums=sums, stations=stations, data_dir=data_dir)
+    drawn = _graphics(out, mpath, now=now, sums=sums, stations=stations, areas=areas, samples=samples, data_dir=data_dir)
     if drawn:
         manifest["graphics"] = drawn
     schema.validate_manifest(manifest)

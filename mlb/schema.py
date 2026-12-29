@@ -491,11 +491,17 @@ class ManifestDay(TypedDict):
     valid: str                    # iso_utc of the day shown: the newest one whose reports are in
 
 
+class ManifestAreas(TypedDict):
+    param: str
+    run_hour: int
+
+
 class ManifestGraphics(TypedDict):
     """Station data for the graphics of the simple view (mlb.export.graphics; 25 Dec 2026)."""
 
     dir: str                      # GRAPHICS_DIR_TEMPLATE, relative to the manifest
     days: list[ManifestDay]
+    regions: NotRequired[list[ManifestAreas]]   # which weather has a map of the best model (mlb.export.regions)
 
 
 class Manifest(TypedDict):
@@ -762,7 +768,9 @@ def validate_manifest(manifest: Mapping[str, Any]) -> None:
         raise SchemaError(f"manifest: unexpected keys {sorted(extra)}")
     if "graphics" in manifest:
         g = manifest["graphics"]
-        _need_keys(g, ManifestGraphics.__annotations__, "manifest.graphics")
+        _need_keys(g, ("dir", "days"), "manifest.graphics")
+        for d in g.get("regions", []):
+            _need_keys(d, ManifestAreas.__annotations__, "manifest.graphics.regions[]")
         if not re.fullmatch(r"graphics/[0-9a-f]{%d}" % DIGEST_CHARS, g["dir"]):
             raise SchemaError(f"manifest.graphics: bad folder name {g['dir']!r}")
         for d in g["days"]:
