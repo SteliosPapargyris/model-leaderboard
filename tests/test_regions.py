@@ -156,3 +156,32 @@ def test_from_pairs_to_the_files(tmp_path):
         assert g.decode_tenths(x["stations"][0], 0) == [6, 6]
         shares = {m: g.decode_tenths(x["share"][m][0], 0) for m in f["models"]}
         assert sorted(shares["ifs025"]) == [0, 1000] and shares["gfs025"] == [0, 0]
+
+
+def test_the_regions_are_checked_against_the_board(tmp_path, caplog):
+    """Shares that two decimals cannot hold pass (29 Dec 2026: the board's rounded ones raised 79 false alarms of 80 on the
+    first live run); a station that is in the pairs but not on the list, and a share that is off, are named."""
+    from mlb.score import aggregate
+    base = station_table()
+    st = pd.concat([base.iloc[[0]].assign(station_id=f"M:Y{j}AA", lat=lambda x, j=j: x["lat"] + 0.1 * j) for j in range(7)], ignore_index=True)
+    io.write_stations(st, tmp_path)
+    here = list(st["station_id"])
+    for d in range(1, 13):
+        run = datetime(2026, 8, 20, 12, tzinfo=timezone.utc) - timedelta(days=d)
+        rows = []
+        for m, close in (("ifs025", 5), ("aifs_single", 3), ("gfs025", 2 if d % 2 else 1)):
+            rows += pair_rows(run, 24, m, {s: 5 if j < close else 90 for j, s in enumerate(here)}, measured={s: 200 for s in here})
+        io.write_pairs(pd.DataFrame(rows), tmp_path)
+        aggregate.score_run(run, data_dir=tmp_path)
+    json_export.build_site(out_dir=tmp_path / "a", now=NOW, data_dir=tmp_path)
+    assert (tmp_path / "a" / "data").is_dir() and "do not give" not in caplog.text
+    io.write_stations(st.iloc[1:], tmp_path)
+    json_export.build_site(out_dir=tmp_path / "b", now=NOW, data_dir=tmp_path)
+    assert "t2m 12 +24 h: the regions together do not give the numbers of the board: 72 cases of 84" in caplog.text
+    # the same counts against a share that is half a point off
+    counts = r.RegionCounts(st)
+    json_export.pairs_numbers(NOW, tmp_path, areas=counts)
+    dates = [(NOW - timedelta(days=d)).date() for d in range(1, 13)]
+    key = dict(variable="t2m", run_hour=12, lead=24)
+    assert r.check(counts, r.Sample(["ifs025"], dates, 84, {"ifs025": 5 / 7}), **key) == ""
+    assert r.check(counts, r.Sample(["ifs025"], dates, 84, {"ifs025": 5 / 7 + 0.005}), **key) == "share of ifs025 off by -0.0050"

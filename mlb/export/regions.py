@@ -257,8 +257,9 @@ def build(counts: RegionCounts, samples: Mapping[tuple[str, int], Mapping[int, S
         grids: dict[str, list[Any]] = {g: [] for g in GRIDS}
         for lead in leads:
             models, dates = by_lead[lead].models, by_lead[lead].dates
-            if not check(counts, by_lead[lead], variable=param, run_hour=hour, lead=lead):
-                log.warning("regions: %s %02d +%d h: the regions together do not give the numbers of the board", param, hour, lead)
+            wrong = check(counts, by_lead[lead], variable=param, run_hour=hour, lead=lead)
+            if wrong:
+                log.warning("regions: %s %02d +%d h: the regions together do not give the numbers of the board: %s", param, hour, lead, wrong)
             for g in GRIDS:
                 if len(dates) < config.GROUP_MIN_DAYS or len(models) < 2:
                     grids[g].append(None)
@@ -325,12 +326,15 @@ def build(counts: RegionCounts, samples: Mapping[tuple[str, int], Mapping[int, S
     return (files, entries) if entries else ({}, [])
 
 
-def check(counts: RegionCounts, sample: Sample, *, variable: str, run_hour: int, lead: int) -> bool:
-    """All regions together give the board's number of cases and its share of each model (a station without a position
-    is in no region, so up to one case in a hundred may be missing)."""
+def check(counts: RegionCounts, sample: Sample, *, variable: str, run_hour: int, lead: int) -> str:
+    """Empty when all regions together give the board's number of cases and its share of each model, else what differs
+    (a station that has left the list is in no region, so up to one case in a hundred may be missing)."""
     if not sample.models or not sample.dates or not sample.cases:
-        return True
+        return ""
     _, _, n, k = counts.of(variable, run_hour, lead, sample.models, sample.dates, "far")
     total = n.sum()
-    return bool(sample.cases * 0.99 <= total <= sample.cases and
-                all(abs(k[i].sum() / total - sample.shares[m]) < 0.002 for i, m in enumerate(sample.models) if sample.shares[m] is not None))
+    if not sample.cases * 0.99 <= total <= sample.cases:
+        return f"{total:.0f} cases of {sample.cases}"
+    off = {m: k[i].sum() / total - s for i, m in enumerate(sample.models) if (s := sample.shares[m]) is not None}
+    m = max(off, key=lambda x: abs(off[x]), default=None)
+    return "" if m is None or abs(off[m]) < 0.002 else f"share of {m} off by {off[m]:+.4f}"

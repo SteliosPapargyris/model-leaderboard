@@ -456,7 +456,8 @@ def build_board(sums: pd.DataFrame, *, param: str, region: str, run_hour: int, w
 
 def shared_samples(sums: pd.DataFrame, board: Mapping[str, Any], now: datetime) -> dict[int, regions.Sample]:
     """Per whole-day lead time of a board: the models of its common sample, the run dates they share (as
-    rank.score_lead finds them), its cases and its close shares. mlb.export.regions counts on the same ones."""
+    rank.score_lead finds them), its cases and its close shares, not rounded as the board's own are (two decimals are too
+    few to check a count by). mlb.export.regions counts on the same ones."""
     dates = window_dates(board["run_hour"], board["window_days"], now)
     s = sums.loc[(sums["variable"] == board["param"]) & (sums["region"] == board["region"]) &
                  (sums["run_hour"].astype(int) == board["run_hour"])] if len(sums) else sums
@@ -464,10 +465,16 @@ def shared_samples(sums: pd.DataFrame, board: Mapping[str, Any], now: datetime) 
     for i, lead in enumerate(board["leads"]):
         if lead % 24:
             continue
-        shares = {m["model"]: m["close_share"][i] for m in board["models"] if m["in_sample"][i]}
+        models = [m["model"] for m in board["models"] if m["in_sample"][i]]
         r = s.loc[(s["lead_h"].astype(int) == lead) & s["date"].isin(set(dates[lead]))] if len(s) else s
-        have = [set(r.loc[r["model"] == m, "date"]) for m in shares]
-        out[lead] = regions.Sample(list(shares), sorted(set.intersection(*have)) if have else [], board["cases"][i], shares)
+        have = [set(r.loc[r["model"] == m, "date"]) for m in models]
+        common = sorted(set.intersection(*have)) if have else []
+        shares: dict[str, float | None] = {}
+        for m in models:
+            x = r.loc[(r["model"] == m) & r["date"].isin(set(common))]
+            n = int(x["n"].sum())
+            shares[m] = None if not n or x["n_close"].isna().any() else int(x["n_close"].sum()) / n
+        out[lead] = regions.Sample(models, common, board["cases"][i], shares)
     return out
 
 
