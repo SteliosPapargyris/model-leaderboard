@@ -267,7 +267,7 @@ def pairs_numbers(now: datetime, data_dir: Path | None = None, *,
                 areas.add(con.execute(" UNION ALL ".join(
                     f"SELECT '{g}' AS grid, {g} AS cell, lead_h, model, d, COUNT(*) AS n, COUNT(DISTINCT station_id) AS st, "
                     f"COUNT(*) FILTER (WHERE ABS(e) <= {round(10 * config.PARAMS[variable].close)}) AS k "
-                    "FROM whole JOIN places USING (station_id) GROUP BY ALL" for g in regions.GRIDS)).df(), variable=variable, run_hour=run_hour)
+                    f"FROM whole JOIN places USING (station_id) WHERE {g} >= 0 GROUP BY ALL" for g in regions.GRIDS)).df(), variable=variable, run_hour=run_hour)
             qbase = """
             WITH c AS (
                 SELECT DISTINCT run_init, CAST(run_hour AS INTEGER) AS run_hour, CAST(lead_h AS INTEGER) AS lead_h,

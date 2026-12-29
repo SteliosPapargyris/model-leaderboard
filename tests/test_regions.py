@@ -66,6 +66,58 @@ def test_equal_models_rarely_have_a_winner():
     assert np.mean(r.winners(n[:200], k, key=("one",)) == 6) > 0.9
 
 
+def slow_winners(n, k, key):
+    """The rule as it is written down: the interval of every difference in every region, by the quantile itself."""
+    from mlb.score import bootstrap
+    idx = bootstrap.block_indices(n.shape[1], rng=bootstrap.rng_for(*key, n.shape[1]))
+    out = []
+    for c in range(k.shape[1]):
+        best = k[:, c].sum(axis=1).argmax()
+        with np.errstate(invalid="ignore", divide="ignore"):
+            lo = [np.nanquantile((k[best, c] - k[m, c])[idx].sum(axis=1) / n[c][idx].sum(axis=1), (1 - config.BOOTSTRAP.level) / 2)
+                  for m in range(len(k)) if m != best]
+        out.append(best if (n[c] > 0).sum() >= config.GROUP_MIN_DAYS and min(lo) > 0 else -1)
+    return out
+
+
+@pytest.mark.parametrize("days", [10, 13, 30])
+def test_the_quick_way_gives_the_winners_of_the_slow_one(days):
+    rng = np.random.default_rng(days)
+    n = rng.integers(0, 40, size=(150, days)).astype("float64")
+    n[::7, : days // 3] = 0                                              # some with days without cases
+    p = np.clip(0.75 + np.linspace(0, 0.12, 5)[:, None, None] * rng.integers(0, 3, size=(1, 150, 1)) + rng.normal(0, 0.05, (5, 150, days)), 0, 1)
+    k = rng.binomial(n.astype(int)[None].repeat(5, 0), p).astype("float64")
+    got = r.winners(n, k, key=("same", days)).tolist()
+    assert got == slow_winners(n, k, ("same", days))
+    assert 5 < sum(x >= 0 for x in got) < 145
+
+
+def test_the_counts_stay_small():
+    """29 Dec 2026: kept as tables with Python dates they took over 1 GB on the server, and the export ran out of its hour."""
+    c = r.RegionCounts(station_table())
+    q = pd.MultiIndex.from_product([list(r.GRIDS), [24, 48], ["ifs025", "geml"], pd.date_range("2026-08-01", periods=13), range(300)],
+                                   names=["grid", "lead_h", "model", "d", "cell"]).to_frame(index=False).assign(n=9, k=7, st=6)
+    q.loc[q["model"] == "geml", "k"] = 5
+    c.add(q, variable="t2m", run_hour=12)
+    assert sum(v.nbytes for x in c._c.values() for v in x.values()) <= 24 * len(q)
+    dates = [d.date() for d in pd.date_range("2026-08-03", periods=4)][::-1]                # not in order, not all
+    cells, st, n, k = c.of("t2m", 12, 48, ["geml", "ifs025"], dates, "near")
+    assert len(cells) == 300 and (st == 6).all() and n.shape == (300, 4) and (n == 9).all()
+    assert (k[0] == 5).all() and (k[1] == 7).all()
+    assert len(c.of("t2m", 12, 48, ["geml"], [], "near")[0]) == 0 and len(c.of("mslp", 0, 24, ["geml"], dates, "far")[0]) == 0
+
+
+def test_the_whole_map_takes_seconds():
+    """What the server does for one weather, hour and day ahead, 80 times per export: it has to stay far under a second."""
+    import time
+    rng = np.random.default_rng(4)
+    n = rng.integers(5, 60, size=(820, 30)).astype("float64")
+    k = rng.binomial(n.astype(int)[None].repeat(9, 0), 0.8).astype("float64")
+    t = time.process_time()
+    r.winners(n, k, key=("time",))
+    assert time.process_time() - t < 10
+
+
 def test_from_pairs_to_the_files(tmp_path):
     """Two regions in the tests' station list hold too few stations; with more of them the files say who won where."""
     base = station_table()

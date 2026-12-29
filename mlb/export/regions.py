@@ -136,37 +136,54 @@ def places(stations: pd.DataFrame) -> pd.DataFrame:
 class RegionCounts:
     """Forecasts and close ones per region and run date, for every model, collected by json_export.pairs_numbers."""
 
+    COLUMNS = {"grid": "int8", "model": "int8", "cell": "int16", "d": "int32", "n": "int32", "k": "int32", "st": "int32"}
+
     def __init__(self, stations: pd.DataFrame) -> None:
         self.places = places(stations)
-        self._c: dict[tuple[str, int, int], pd.DataFrame] = {}
+        # a small region without enough stations on the list can never be shown (the large ones stay, for check())
+        few = self.places["near"].map(self.places["near"].value_counts()) < MIN_STATIONS
+        self.places.loc[few, "near"] = -1
+        self._c: dict[tuple[str, int, int], dict[str, np.ndarray]] = {}
 
     def add(self, rows: pd.DataFrame, *, variable: str, run_hour: int) -> None:
         """``rows``: grid, cell, lead_h, model, d (run date), n, k (close ones), st (stations with a case that day)."""
         if not len(rows):
             return
-        rows = rows.assign(d=pd.to_datetime(rows["d"]).dt.date)
-        for lead, r in rows.groupby("lead_h", sort=False):
-            self._c[variable, run_hour, int(lead)] = r.drop(columns="lead_h")
+        # Small whole numbers, not a table with a Python object per date (29 Dec 2026: those took over 1 GB beside DuckDB's
+        # 3 GB, the server slowed the job down at its memory limit, and two exports ran out of their hour).
+        c = {"grid": rows["grid"].map({g: i for i, g in enumerate(GRIDS)}), "model": rows["model"].map({m: i for i, m in enumerate(config.MODEL_IDS)}),
+             "d": pd.to_datetime(rows["d"]).to_numpy().astype("datetime64[D]").astype("int64")}
+        c = {x: np.asarray(c.get(x, rows[x])).astype(t) for x, t in self.COLUMNS.items()}
+        leads = rows["lead_h"].to_numpy()
+        for lead in np.unique(leads):
+            self._c[variable, run_hour, int(lead)] = {x: v[leads == lead] for x, v in c.items()}
 
     def of(self, variable: str, run_hour: int, lead: int, models: Sequence[str], dates: Sequence[date], where: str
            ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """(cells, stations, n, k) of one grid: the numbers of the regions, the most stations with a case on one day, the
         cases per region and day, and the close ones per model, region and day. Only ``dates``, only ``models``."""
         r = self._c.get((variable, run_hour, lead))
-        if r is not None:
-            r = r.loc[(r["grid"] == where) & r["model"].isin(set(models)) & r["d"].isin(set(dates))]
-        if r is None or not len(r):
+        # the place of each model and date in the answer, by their numbers; -1: not asked for
+        of_model = np.full(len(config.MODEL_IDS), -1)
+        of_model[[config.MODEL_IDS.index(m) for m in models]] = range(len(models))
+        asked = np.array(dates, dtype="datetime64[D]").astype("int64")
+        if r is not None and len(asked):
+            put = np.argsort(asked)
+            i = np.minimum(np.searchsorted(asked[put], r["d"]), len(asked) - 1)
+            r = {**r, "day": np.where(asked[put][i] == r["d"], put[i], -1), "m": of_model[r["model"]]}
+            keep = (r["grid"] == list(GRIDS).index(where)) & (r["m"] >= 0) & (r["day"] >= 0)
+            r = {x: v[keep] for x, v in r.items()}
+        if r is None or not len(asked) or not len(r["cell"]):
             z = np.zeros((0, len(dates)))
             return np.zeros(0, dtype=int), np.zeros(0, dtype=int), z, np.zeros((len(models), 0, len(dates)))
-        cells, c = np.unique(r["cell"].to_numpy(), return_inverse=True)
-        day = r["d"].map({d: i for i, d in enumerate(dates)}).to_numpy()
-        m = r["model"].map({x: i for i, x in enumerate(models)}).to_numpy()
+        cells, c = np.unique(r["cell"], return_inverse=True)
+        day, m = r["day"], r["m"]
         n = np.zeros((len(models), len(cells), len(dates)))
         k = np.zeros_like(n)
         st = np.zeros(len(cells), dtype=int)
-        n[m, c, day] = r["n"].to_numpy(dtype="float64")
-        k[m, c, day] = r["k"].to_numpy(dtype="float64")
-        np.maximum.at(st, c, r["st"].to_numpy(dtype="int64"))
+        n[m, c, day] = r["n"]
+        k[m, c, day] = r["k"]
+        np.maximum.at(st, c, r["st"])
         if not (n == n[:1]).all():
             raise ValueError(f"{variable} {run_hour:02d} +{lead}: the models do not share their cases")
         return cells, st, n[0], k
@@ -188,13 +205,27 @@ def winners(n: np.ndarray, k: np.ndarray, *, key: Sequence[object], level: float
     total = k.sum(axis=2)
     best = total.argmax(axis=0)
     a = (1.0 - level) / 2.0
-    for c in np.flatnonzero(enough):
-        lead = (k[best[c], c] - k[:, c]) @ drawn.T                      # models x resamples; the cases are shared
-        share = drawn @ n[c]
-        with np.errstate(invalid="ignore", divide="ignore"):
-            lo = np.nanquantile(lead / share, a, axis=1)
-        if (np.delete(lo, best[c]) > 0).all():
-            out[c] = best[c]
+    # The end of the interval lies between two of the sorted resamples, below and below + 1. Only its sign matters, and the
+    # cases are above zero, so counting the resamples without a lead settles nearly every region; the quantile itself, far
+    # slower, is worked out for the rest.
+    below = int(np.floor(a * (len(idx) - 1)))
+    times = drawn.T.astype("float32")                                    # whole numbers under 2^24: exact
+    todo = np.flatnonzero(enough)
+    for part in np.array_split(todo, max(1, len(todo) // 64)):
+        if not len(part):
+            continue
+        ahead = np.take_along_axis(k[:, part], best[None, part, None], axis=0) - k[:, part]
+        behind = np.count_nonzero(ahead.astype("float32") @ times <= 0, axis=2)  # models x regions
+        behind[best[part], np.arange(len(part))] = 0
+        empty = ((n[part].astype("float32") @ times) <= 0).any(axis=1)
+        sure = (behind <= below).all(axis=0) & ~empty
+        out[part[sure]] = best[part[sure]]
+        for c in part[~sure & (empty | (behind <= below + 1).all(axis=0))]:
+            share = drawn @ n[c]
+            with np.errstate(invalid="ignore", divide="ignore"):
+                lo = np.nanquantile((k[best[c], c] - k[:, c]) @ drawn.T / share, a, axis=1)
+            if (np.delete(lo, best[c]) > 0).all():
+                out[c] = best[c]
     return out
 
 
